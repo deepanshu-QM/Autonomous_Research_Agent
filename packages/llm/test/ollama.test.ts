@@ -1,0 +1,56 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { OllamaProvider, LLMGateway } from '../src/index.ts';
+
+const provider = new OllamaProvider({ baseUrl: 'http://ollama.test/', model: 'local' });
+const messages = [{ role: 'user', content: 'Hello' }] as const;
+const chat = { model: 'local', message: { role: 'assistant', content: 'Hi' }, done: true };
+const http = vi.fn<typeof fetch>();
+beforeEach(() => { vi.stubGlobal('fetch', http.mockReset()); });
+afterEach(() => { vi.unstubAllGlobals(); });
+
+it('posts non-streaming chat and maps zero and positive counts', async () => {
+  http.mockResolvedValue(Response.json({ ...chat, prompt_eval_count: 0, eval_count: 3 }));
+  const signal = new AbortController().signal;
+  expect(await provider.generate({ messages, signal })).toEqual({
+    model: 'local', content: 'Hi', usage: { inputTokens: 0, outputTokens: 3, totalTokens: 3 },
+  });
+  expect(http).toHaveBeenCalledWith('http://ollama.test/api/chat', expect.objectContaining({
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
+    body: JSON.stringify({ model: 'local', messages, stream: false }),
+  }));
+});
+
+it('omits incomplete usage', async () => {
+  http.mockResolvedValue(Response.json({ ...chat, eval_count: 4 }));
+  expect(await provider.generate({ messages })).toEqual({ content: 'Hi', model: 'local' });
+});
+
+it.each([
+  [404, '{"error":"model local not found"}', 'MODEL_NOT_FOUND'],
+  [404, 'route not found', 'PROVIDER_ERROR'],
+  [503, 'busy', 'PROVIDER_ERROR'],
+  [200, 'invalid json', 'INVALID_RESPONSE'],
+  [200, '{}', 'INVALID_RESPONSE'],
+  [200, JSON.stringify({ ...chat, done: false }), 'INVALID_RESPONSE'],
+  [200, JSON.stringify({ ...chat, eval_count: -1 }), 'INVALID_RESPONSE'],
+] as const)('maps HTTP %i with %s to %s', async (status, body, code) => {
+  http.mockResolvedValue(new Response(body, { status }));
+  await expect(provider.generate({ messages })).rejects.toMatchObject({ code });
+});
+
+it('reports connection failures', async () => {
+  http.mockRejectedValue(new TypeError('offline'));
+  await expect(provider.generate({ messages })).rejects.toMatchObject({ code: 'CONNECTION_ERROR' });
+});
+
+it('propagates cancellation while reading the body', async () => {
+  const controller = new AbortController();
+  const response = new Response();
+  vi.spyOn(response, 'text').mockImplementation(async () => {
+    controller.abort();
+    throw new Error('body aborted');
+  });
+  http.mockResolvedValue(response);
+  const gateway = new LLMGateway(provider, 5000);
+  await expect(gateway.generate({ messages, signal: controller.signal })).rejects.toMatchObject({ code: 'CANCELLED' });
+});

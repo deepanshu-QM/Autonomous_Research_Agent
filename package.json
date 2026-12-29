@@ -4,6 +4,7 @@
   "type": "module",
   "packageManager": "pnpm@11.25.0",
   "scripts": {
+    "plan": "bun apps/playground/src/plan.ts",
     "agent": "bun apps/playground/src/agent.ts",
     "playground": "bun apps/playground/src/index.ts",
     "llm:sentiment": "node --env-file-if-exists=.env --experimental-strip-types packages/llm/examples/sentiment.ts",

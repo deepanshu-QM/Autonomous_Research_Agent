@@ -6,6 +6,11 @@ export class MetricsCollector {
   private readonly toolRecords: ToolRecord[] = [];
   private readonly tools = { executions: 0, successes: 0, failures: 0, latencyMs: 0 };
 
+  // A structured request can report usage even when output validation throws.
+  recordInference(latencyMs: number, usage?: Usage) {
+    this.calls.push({ latencyMs, ...(usage && { usage: { ...usage } }) });
+  }
+
   async measureInference<T extends { usage?: Usage }>(infer: () => Promise<T>): Promise<T> {
     const start = performance.now();
     const record: InferenceRecord = { latencyMs: 0 };

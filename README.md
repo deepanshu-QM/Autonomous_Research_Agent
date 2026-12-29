@@ -1,6 +1,84 @@
 # Autonomous research agent
 
-Milestone 5 adds a bounded, single-agent runtime. The existing single-round playground remains available. Fastify still exposes only the health check. Tests run without Ollama.
+Milestone 6 adds planning and dependency scheduling alongside the bounded agent and single-round playground. Fastify still exposes only the health check. Tests run without Ollama.
+
+## Generate a plan with Qwen3 4B
+
+Use Bun 1.3.9, pnpm 11.25.0 and Node 22.18.0 from the repository root. Start Ollama and check that the root .env names an installed model. Use `ollama pull qwen3:4b` if needed.
+
+```powershell
+pnpm install --frozen-lockfile
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
+ollama list
+pnpm plan "Compare the word counts of 'Birds fly high' and 'Fish swim in deep water'. Determine their combined count and average count. Keep each task brief."
+bun run plan "Plan exactly three tasks. Count words in A (red blue) and B (green yellow orange) independently using text_analyzer, then add those counts using calculator. Use T1 T2 T3. Keep fields brief."
+```
+
+The CLI prints the model proposal, validation outcome, timing and token data. On success it prints prerequisite edges and one valid order. It then simulates success and failure on separate scheduler instances. No tools run. Ctrl+C cancels planning. Avoid sensitive objectives since the CLI prints the objective and generated data.
+
+### How to read the graph
+
+```text
+[root] -> T1 Count words in A
+[root] -> T2 Count words in B
+T1, T2 -> T3 Add word counts
+```
+
+T1 and T2 are ready immediately. T3 remains pending until both have completed successfully. If T1 fails, T3 is blocked and T2 remains ready. The order T1, T2, T3 is valid. So is T2, T1, T3. The graph shows prerequisites, not a record of work performed.
+
+### Planning API and limits
+
+Supply an existing LLMGateway, a ToolRegistry and an application-owned permission set. The planner only uses describeAvailable. Its interface has no tool dispatcher. The CLI in apps/playground/src/plan.ts shows the full setup.
+
+```ts
+import { Planner, TaskScheduler } from '@research/agent-core';
+
+const permissions = new Set(['text:analyze', 'calculator:execute']);
+const planner = new Planner({
+  gateway, registry, permissions,
+  config: { maxTasks: 6, maxAttempts: 2, maxDurationMs: 120000, maxDependenciesPerTask: 3 },
+});
+const controller = new AbortController();
+const result = await planner.plan({
+  objective: "Compare the lengths of 'hello' and 'welcome'.",
+  signal: controller.signal,
+});
+if (result.success) {
+  const allowed = new Set(registry.describeAvailable(permissions).map(t => t.name));
+  const scheduler = new TaskScheduler(result.plan, allowed, planner.config);
+  console.log(scheduler.getReadyTasks());
+} else {
+  console.error(result.error.code, result.metrics);
+}
+```
+
+| Trusted setting | Default | Allowed integer range |
+| --- | ---: | ---: |
+| maxTasks | 8 | 1–1000 |
+| maxAttempts | 3 | 1–10, including the first request |
+| maxDurationMs | 300000 | 1–2147483647 |
+| maxDependenciesPerTask | 4 | 0–999 |
+
+The planner validates its configuration at construction. Invalid requests such as blank objectives throw before inference. One deadline covers all attempts. Each gateway call also respects LLM_TIMEOUT_MS. A shorter inference timeout ends planning early. Cancellation and transport failures do not trigger a retry. The planning result reports the final error and accumulated measurements. generatedTasks is the accepted task count, zero on failure. A failed generation can still contribute tokens. Missing usage remains unknown and makes usageComplete false.
+
+### Trace the implementation
+
+1. In packages/agent-core/src/planning, schemas.ts defines strict data contracts and types.ts infers application types. A task contains id, title, description, expectedOutcome, dependencies and requiredCapabilities. Use T1, T2 and so on. The objective, permissions, limits, statuses and results stay outside the generated plan.
+2. In planner.ts, Planner.plan copies trusted capability descriptions into the prompt. It calls generateStructured with maxRetries set to zero. Structural failures and semantic failures share one retry budget. Each correction uses a controlled diagnostic and a validated task ID. The planner never replays untrusted response text as an instruction.
+3. In validator.ts, validatePlan checks structure and task count, collects all IDs so forward references work, then rejects missing, self or duplicate dependencies and unauthorized names. The model can omit a necessary capability or misunderstand an objective. Validation cannot establish that its proposed work is sufficient.
+4. In graph.ts, topologicalOrder first creates an outgoing list and incoming count per task. The second pass indexes children under their prerequisites. Roots enter a FIFO queue in input order. Each processed prerequisite decrements its children's counts. A child enters the queue exactly when its count becomes zero. If fewer tasks enter than exist, the remaining graph contains a cycle. Time and additional space are O(V + E) for V tasks and E dependencies.
+5. In scheduler.ts, TaskScheduler revalidates and copies the definition before initializing private statuses. startTask requires ready. Only running tasks may complete or fail. Pending and ready tasks may be skipped. Unfinished pending, ready or running tasks may be cancelled. Completed, failed, blocked, skipped and cancelled states are terminal. refresh visits pending tasks in topological order so blocking propagates through all descendants in one pass. The scheduler performs no work outside its in-memory transitions.
+
+### Test planning offline
+
+```powershell
+pnpm exec vitest run packages/agent-core/test/planning
+pnpm typecheck
+pnpm test
+pnpm build
+```
+
+The planning tests cover the graph algorithm, validator rules, task transitions, isolated snapshots, retries, missing usage, cancellation and one deadline across attempts. The fixture runs scripted responses through the real gateway. The agent and single-round commands below remain separate from planning.
 
 ## Run the autonomous agent
 

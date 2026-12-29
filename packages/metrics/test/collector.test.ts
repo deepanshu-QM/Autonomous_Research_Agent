@@ -16,6 +16,17 @@ it('sums reported usage and counts failed requests without fabricating usage', a
   expect(metrics.snapshot().tools).toEqual({ executions: 2, successes: 1, failures: 1, latencyMs: 5 });
 });
 
+it('keeps individual tool timings detached from snapshots', () => {
+  const metrics = new MetricsCollector();
+  metrics.recordTool({ tool: 'calculator', success: true, durationMs: 3 });
+  metrics.recordTool({ tool: 'clock', success: false, durationMs: 4 });
+  metrics.snapshot().toolRecords.pop();
+  expect(metrics.snapshot().toolRecords).toEqual([
+    { tool: 'calculator', success: true, durationMs: 3 },
+    { tool: 'clock', success: false, durationMs: 4 },
+  ]);
+});
+
 it('omits unknown totals and keeps runs independent', async () => {
   const metrics = new MetricsCollector();
   await metrics.measureInference(async () => ({}));

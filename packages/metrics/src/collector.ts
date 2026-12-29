@@ -1,8 +1,9 @@
-import type { InferenceRecord, Usage } from './types.ts';
+import type { InferenceRecord, ToolRecord, Usage } from './types.ts';
 
 export class MetricsCollector {
   private readonly start = performance.now();
   private readonly calls: InferenceRecord[] = [];
+  private readonly toolRecords: ToolRecord[] = [];
   private readonly tools = { executions: 0, successes: 0, failures: 0, latencyMs: 0 };
 
   async measureInference<T extends { usage?: Usage }>(infer: () => Promise<T>): Promise<T> {
@@ -18,7 +19,10 @@ export class MetricsCollector {
     }
   }
 
-  recordTool(result: { success: boolean; durationMs: number }) {
+  recordTool(result: { tool?: string; success: boolean; durationMs: number }) {
+    if (result.tool !== undefined) {
+      this.toolRecords.push({ tool: result.tool, success: result.success, durationMs: result.durationMs });
+    }
     this.tools.executions++;
     this.tools[result.success ? 'successes' : 'failures']++;
     this.tools.latencyMs += result.durationMs;
@@ -40,6 +44,7 @@ export class MetricsCollector {
         ...(known.length > 0 && usage),
       },
       tools: { ...this.tools },
+      toolRecords: structuredClone(this.toolRecords),
       totalDurationMs: performance.now() - this.start,
     };
   }

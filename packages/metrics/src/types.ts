@@ -1,3 +1,9 @@
+export interface ToolRecord {
+  tool: string;
+  success: boolean;
+  durationMs: number;
+}
+
 export interface Usage {
   inputTokens: number;
   outputTokens: number;

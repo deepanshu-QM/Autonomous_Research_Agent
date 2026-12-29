@@ -1,6 +1,71 @@
 # Autonomous research agent
 
-Milestone 4 adds a Bun playground with one native tool call and a final answer. Fastify still exposes only the health check. Tests run without Ollama.
+Milestone 5 adds a bounded, single-agent runtime. The existing single-round playground remains available. Fastify still exposes only the health check. Tests run without Ollama.
+
+## Run the autonomous agent
+
+From the repository root use pnpm 11.25.0, Bun 1.3.9 and Node 22.18.0. Start Ollama locally and confirm that qwen3:4b is installed. Set OLLAMA_MODEL to the exact installed tag in the root .env file.
+
+```powershell
+pnpm install --frozen-lockfile
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
+ollama list
+pnpm agent "Use calculator for 12 times 5, then use calculator to add 8 to the result. Give only the answer."
+bun run agent "Count the words in 'one two three' and get the current UTC time."
+```
+
+Ctrl+C cancels the run. The CLI prints event JSON followed by the status, answer when available, and metrics. Timing and tool choice depend on the model. A final answer means the model stopped requesting tools. Verify it against observations. Terminal output can contain input data and tool arguments. Use non-sensitive examples. The CLI truncates long strings in event output and never requests a reasoning trace.
+
+### Configure the runtime
+
+The following example assumes an initialized LLMGateway and ToolDispatcher like those in apps/playground/src/agent.ts.
+
+```ts
+import { Agent } from '@research/agent-core';
+
+const agent = new Agent({
+  gateway, dispatcher,
+  permissions: new Set(['calculator:execute']),
+  budget: { maxIterations: 4, maxToolCalls: 3 },
+  onEvent: event => console.log(event.type, event.iteration),
+});
+const controller = new AbortController();
+const result = await agent.run('Calculate 17 times 5.', controller.signal);
+console.log(result.terminationReason, result.answer);
+```
+
+| Trusted budget key | Default | What counts |
+| --- | ---: | --- |
+| maxIterations | 8 | Each turn starts one inference and handles its calls. |
+| maxLLMCalls | 8 | Inference attempts, including failed calls. Currently one per iteration. |
+| maxToolCalls | 10 | Dispatch attempts, including denied or invalid calls. Zero hides all tools. |
+| maxTokens | 12000 | Cumulative provider-reported input and output tokens. |
+| maxDurationMs | 600000 | Wall time across all inference and tools in one run. |
+| maxConsecutiveFailures | 3 | Failed dispatches since the last successful tool. |
+
+Budget values must be positive safe integers except maxToolCalls, which also accepts zero. The run timer is capped at 2147483647 ms. The existing LLM_TIMEOUT_MS applies separately to each inference. An earlier gateway timeout ends the run with unrecoverable_error and inferenceError TIMEOUT. A run deadline yields deadline_exceeded. Individual tool timeouts are recoverable observations. Cancellation is cooperative and cannot forcibly terminate blocking JavaScript or guarantee immediate server shutdown.
+
+Usage arrives after inference, so a response can cross the token threshold. An already returned final answer is retained. No further inference or dispatch starts at that threshold. Missing usage remains unknown and usageComplete becomes false. The other limits still apply. Conversation history is resubmitted each turn and can exceed model context capacity independently of the cumulative token limit. No persistent memory or summarization is used.
+
+### Follow the execution loop
+
+1. In packages/agent-core/src/types.ts, AgentConfig defines trusted dependencies. AgentRun identifies an execution. AgentState holds transient messages, steps and failure counters. AgentEvent describes observable progress. AgentResult returns terminal status, steps and metrics without the raw conversation.
+2. In budget.ts, resolveBudget merges and freezes limits. In agent.ts, the constructor copies permissions. Each Agent.run creates a fresh ID, history, collector and deadline. A blank objective is rejected before the run begins.
+3. The loop checks remaining limits, records an AgentStep and sends the conversation and permitted definitions through generateWithTools. A nonempty response with no calls completes the run. Empty answers fail. When the last tool slot has been used, a remaining inference can still produce a final answer with no tools advertised.
+4. An oversized batch stops before its first dispatch. Otherwise the original assistant message is appended once. Calls run sequentially with matching IDs. Only validated tool outputs or sanitized errors are appended as observations. A deadline, cancellation or repeated failure can interrupt a batch. A stopped run sends no incomplete history back to the model.
+5. A failed tool can be corrected on the next turn. Two adjacent failures with the same tool and JSON arguments stop the run even if call IDs or object key order differ. A successful dispatch resets both checks. Repeated successes remain bounded by turn, call and time limits.
+6. finish emits one terminal event and returns the reason and metrics. The terminal statuses are completed, failed, cancelled and budget_exhausted. A finally block removes the deadline timer. The metrics collector stores per-tool timings without storing argument payloads.
+
+### Test the runtime offline
+
+```powershell
+pnpm exec vitest run packages/agent-core
+pnpm typecheck
+pnpm test
+pnpm build
+```
+
+The scripted provider in packages/agent-core/test/fixtures records model requests and supplies deterministic replies. agent.test.ts covers conversation order, IDs and events. budget.test.ts covers boundaries and cancellation with fake timers. recovery.test.ts covers corrected calls and repeated failures. The previous tool-round tests still enforce the original one-call behavior.
 
 ## Run the native tool playground
 

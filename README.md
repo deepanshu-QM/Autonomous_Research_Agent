@@ -1,10 +1,10 @@
 # Autonomous research agent
 
-Milestone 2 adds a text generation library and command-line example. Fastify still exposes only the health check. Agent core remains empty. Development checks run without Ollama.
+Milestone 3 adds schema-validated generation alongside plain text. Fastify still exposes only the health check. Agent core remains empty. Development checks run without Ollama.
 
 ## Run the LLM example
 
-From the repository root, install dependencies with `pnpm install --frozen-lockfile`. Start Ollama locally. If needed, run `ollama serve` in a separate terminal. Use `ollama list` to see installed models. If you need an example model, run `ollama pull llama3.2:3b`.
+From the repository root, install dependencies with `pnpm install --frozen-lockfile`. Start Ollama locally. If needed, run `ollama serve` in a separate terminal. Use `ollama list` to see installed models. If needed, run `ollama pull qwen3:4b`.
 
 In PowerShell, create a local configuration once.
 
@@ -27,6 +27,47 @@ pnpm exec vitest run packages/llm
 
 The example prints the model, question, answer and usage when both counts exist. It needs no Fastify process. Tests use fake providers and mocked Fetch. A connection error means you should check the service and URL. For MODEL_NOT_FOUND, compare the configured tag with the models on that server. The CLI exits with a failing status on errors.
 
+## Structured output with Qwen3 4B
+
+Set `OLLAMA_MODEL=qwen3:4b` and `LLM_TIMEOUT_MS=180000` in the root .env for the examples. Each command sends a fixed prompt and prints validated data, model, attempt count, token usage when available and elapsed time.
+
+| Command | Example under packages/llm/examples | What to inspect |
+| --- | --- | --- |
+| `pnpm llm:sentiment` | sentiment.ts | Enum and confidence in [0, 1]. Confidence is self-reported. |
+| `pnpm llm:extract` | extraction.ts | Missing facts can be null. |
+| `pnpm llm:action` | action-selection.ts | One proposed action with a reason. Nothing executes. |
+| `pnpm llm:decompose` | decomposition.ts | One to three nested task records. Nothing schedules them. |
+
+The examples share `example-utils.ts`, which creates the gateway, times the request and prints the result or error. To try a new schema in the examples directory, use the public API directly.
+
+```ts
+import { z } from 'zod';
+import { LLMGateway, OllamaProvider, loadConfig } from '../src/index.ts';
+
+const config = loadConfig(process.env);
+const gateway = new LLMGateway(new OllamaProvider(config), config.timeoutMs);
+const schema = z.strictObject({ priority: z.enum(['low', 'high']) });
+const result = await gateway.generateStructured(
+  { messages: [{ role: 'user', content: 'Classify priority for a production outage.' }] },
+  schema,
+  { maxRetries: 1, thinking: false },
+);
+console.log(result.data.priority); // inferred as 'low' | 'high'
+```
+
+### Walk through the structured request
+
+1. In `src/gateway.ts`, the generic S preserves the concrete Zod schema. The return type uses z.output<S> for the validated value. The caller does not need a duplicate interface or a cast.
+2. `withDeadline` validates the message list and combines the caller's signal with a timer. The deadline starts once for the whole operation. The abort promise lets the caller stop waiting even if a provider ignores its signal. The finally block removes the listener and timer. Cancellation cannot forcibly stop arbitrary code or guarantee server-side termination.
+3. `generateStructured` checks maxRetries and the optional provider method before inference. A text-only provider produces STRUCTURED_OUTPUT_UNSUPPORTED. Ordinary generate calls still make one attempt.
+4. `toJsonSchema` in `src/structured.ts` converts the schema once using Zod 4. Use JSON-compatible strict objects, arrays, enums, strings, numbers, booleans and nullable fields. Unrepresentable types such as Date and arbitrary output transforms raise UNSUPPORTED_SCHEMA. Some refinements run only in Zod. Strict objects reject extra fields. Ordinary Zod objects may strip them.
+5. The provider's `generateWithSchema` supplies format and think to `chat`. Structured requests disable thinking by default. Text requests omit both fields. The adapter validates the outer Ollama envelope. A malformed envelope is INVALID_RESPONSE.
+6. `recordUsage` adds reported token counts before validating the generated content, so failed attempts count too. Missing counts leave usageComplete false. If no counts were supplied, usage is absent.
+7. `parseStructured` parses message content into unknown, then calls safeParseAsync on the original schema. Broken JSON, including Markdown fences, produces INVALID_JSON. A value that breaks the contract produces SCHEMA_VALIDATION_ERROR. Valid data can still be factually wrong.
+8. Only these two model-output errors trigger a corrective message. The gateway never echoes the bad output. The default is two retries, or three attempts total. Set maxRetries to 0, 1 or 2. No retries occur for transport failures, CANCELLED or TIMEOUT. Inspect LLMError.stats for recorded attempts and usage on failure.
+
+Run `pnpm exec vitest run packages/llm/test/structured.test.ts packages/llm/test/structured-gateway.test.ts` to focus on schema conversion, validation, type inference, fake providers, retries and shared deadlines. The Ollama tests mock Fetch to verify request fields. Run `pnpm typecheck` for compile-time assertions and `pnpm test` for all runtime tests.
+
 ### Trace a generation through packages/llm
 
 | File | Responsibility |
@@ -44,7 +85,7 @@ The example prints the model, question, answer and usage when both counts exist.
 | package.json | Declares the private package, compiled entry point and Zod dependency. |
 | tsconfig.json | Builds only library source. The root configuration checks the example separately. |
 
-Pass an AbortController's signal alongside messages and call abort() to cancel. Providers must honor that signal. Cancellation stops client-side work but cannot guarantee that the server immediately stops inference. The gateway distinguishes CANCELLED from TIMEOUT. It makes one attempt and buffers a complete text response. No streaming, automatic retry or conversation storage is included.
+Pass an AbortController's signal alongside messages and call abort() to cancel. Providers should honor that signal. Both methods buffer complete responses. Only structured generation retries invalid output. No streaming or conversation storage is included.
 
 ## Run locally
 

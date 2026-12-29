@@ -21,7 +21,18 @@ export class OllamaProvider implements LLMProvider {
     this.model = config.model;
   }
 
-  async generate({ messages, signal }: LLMRequest): Promise<LLMResponse> {
+  generate(request: LLMRequest): Promise<LLMResponse> {
+    return this.chat(request);
+  }
+
+  generateWithSchema(request: LLMRequest, schema: z.core.JSONSchema.JSONSchema, options: { thinking: boolean }) {
+    return this.chat(request, { format: schema, think: options.thinking });
+  }
+
+  private async chat(
+    { messages, signal }: LLMRequest,
+    structured?: { format: z.core.JSONSchema.JSONSchema; think: boolean },
+  ): Promise<LLMResponse> {
     let response: Response;
     let body: string;
     try {
@@ -29,7 +40,7 @@ export class OllamaProvider implements LLMProvider {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         redirect: 'error',
-        body: JSON.stringify({ model: this.model, messages, stream: false }),
+        body: JSON.stringify({ model: this.model, messages, stream: false, ...structured }),
         signal: signal ?? null,
       });
       body = await response.text();

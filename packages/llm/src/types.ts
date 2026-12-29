@@ -1,3 +1,5 @@
+import type { z } from 'zod';
+
 export interface LLMMessage {
   role: 'system' | 'user' | 'assistant';
   content: string;
@@ -22,4 +24,25 @@ export interface LLMResponse {
 
 export interface LLMProvider {
   generate(request: LLMRequest): Promise<LLMResponse>;
+  generateWithSchema?(
+    request: LLMRequest,
+    schema: z.core.JSONSchema.JSONSchema,
+    options: { thinking: boolean },
+  ): Promise<LLMResponse>;
+}
+
+export interface StructuredGenerationOptions {
+  maxRetries?: number;
+  thinking?: boolean;
+}
+
+export interface GenerationStats {
+  attempts: number;
+  usage?: TokenUsage;
+  usageComplete: boolean;
+}
+
+export interface StructuredLLMResponse<T> extends GenerationStats {
+  data: T;
+  model: string;
 }

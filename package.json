@@ -4,6 +4,10 @@
   "type": "module",
   "packageManager": "pnpm@11.25.0",
   "scripts": {
+    "llm:sentiment": "node --env-file-if-exists=.env --experimental-strip-types packages/llm/examples/sentiment.ts",
+    "llm:extract": "node --env-file-if-exists=.env --experimental-strip-types packages/llm/examples/extraction.ts",
+    "llm:action": "node --env-file-if-exists=.env --experimental-strip-types packages/llm/examples/action-selection.ts",
+    "llm:decompose": "node --env-file-if-exists=.env --experimental-strip-types packages/llm/examples/decomposition.ts",
     "llm:example": "node --env-file-if-exists=.env --experimental-strip-types packages/llm/examples/chat.ts",
     "dev": "pnpm --filter @research/api dev",
     "build": "pnpm -r run build",

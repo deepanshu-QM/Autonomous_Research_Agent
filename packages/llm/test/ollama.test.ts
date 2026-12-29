@@ -8,6 +8,16 @@ const http = vi.fn<typeof fetch>();
 beforeEach(() => { vi.stubGlobal('fetch', http.mockReset()); });
 afterEach(() => { vi.unstubAllGlobals(); });
 
+it.each([false, true])('passes the schema and think=%s to Ollama', async thinking => {
+  const format = { type: 'object' } as const;
+  http.mockResolvedValue(Response.json({ ...chat, message: { role: 'assistant', content: '{}' } }));
+  const result = await provider.generateWithSchema({ messages }, format, { thinking });
+  expect(result.content).toBe('{}');
+  expect(http).toHaveBeenCalledWith('http://ollama.test/api/chat', expect.objectContaining({
+    body: JSON.stringify({ model: 'local', messages, stream: false, format, think: thinking }),
+  }));
+});
+
 it('posts non-streaming chat and maps zero and positive counts', async () => {
   http.mockResolvedValue(Response.json({ ...chat, prompt_eval_count: 0, eval_count: 3 }));
   const signal = new AbortController().signal;

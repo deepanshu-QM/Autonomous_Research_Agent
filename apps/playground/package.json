@@ -1,0 +1,15 @@
+{
+  "name": "@research/playground",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@research/llm": "workspace:*",
+    "@research/tools": "workspace:*",
+    "@research/metrics": "workspace:*",
+    "@research/agent-core": "workspace:*"
+  }
+}

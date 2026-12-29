@@ -1,6 +1,75 @@
 # Autonomous research agent
 
-Milestone 3 adds schema-validated generation alongside plain text. Fastify still exposes only the health check. Agent core remains empty. Development checks run without Ollama.
+Milestone 4 adds a Bun playground with one native tool call and a final answer. Fastify still exposes only the health check. Tests run without Ollama.
+
+## Run the native tool playground
+
+Use Bun 1.3.9, pnpm 11.25.0 and Node 22.18.0 from the workspace root. Start local Ollama with Qwen3 4B installed. The CLI reads the root .env through Bun. Existing environment variables take precedence.
+
+```powershell
+pnpm install --frozen-lockfile
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
+ollama list
+pnpm playground "What is 847 multiplied by 293?"
+bun run playground "What is the current UTC time?"
+pnpm playground "Count the words in: Autonomous agents are powerful"
+pnpm playground "Use calculator to divide 100 by 0."
+```
+
+Check that OLLAMA_MODEL matches an installed tag. Use Ctrl+C to cancel. The output contains the proposed call and validated observation when present, the final answer and measured statistics. Avoid sensitive prompts since the terminal prints tool arguments. Tool selection and answer accuracy depend on the model. Compare the answer against the observation.
+
+### Follow one round
+
+1. `apps/playground/src/index.ts` reads the command line, registers three trusted functions and explicitly grants their capabilities. It creates a new collector per run and connects Ctrl+C to the shared signal.
+2. `packages/agent-core/src/tool-round.ts` implements runToolRound. It copies trusted grants, asks the registry for permitted definitions, then calls infer with tools enabled. A direct answer ends the round. A batch fails before execution.
+3. In `packages/llm/src`, types.ts defines ToolRequest, ToolResponse and ToolMessage. The gateway's generateWithTools uses the existing deadline and fails with TOOL_CALLING_UNSUPPORTED when the provider lacks this method. In providers/ollama.ts, encodeMessage translates assistant calls and tool observations. The adapter sends tools with think disabled and validates message.tool_calls. This differs from generateStructured, which uses format to constrain JSON content. Native calls are never parsed from free text.
+4. In `packages/tools/src`, types.ts defines the generic Tool contract. registry.ts uses a Map, rejects duplicate names and requires at least one permission. prepare captures the matching input schema, callback and output schema in one closure. describeAvailable converts registered contracts into model-facing definitions without code or grants. Input JSON Schema is generated once during registration. Local Zod checks still apply, including refinements.
+5. dispatcher.ts looks up the name and combines cancellation with a five-second default deadline. The prepared invoke function checks all grants before parsing unknown arguments, calls the trusted implementation and checks output. errors.ts maps failures to safe codes and messages. Tool latency includes validation and dispatch. Failures count as failed dispatch attempts even when the function never ran.
+6. The coordinator appends the assistant call and a JSON observation with role tool. The second request omits tools. Another call is rejected. Cancellation prevents follow-up inference. Failed dispatches can be explained to the user without returning stack traces. There is no loop or persistent history.
+7. In `packages/metrics/src`, collector.ts times each inference using performance.now and records tool success or failure independently. The first request includes definitions and the second includes conversation history. Generated calls consume output tokens. Local TypeScript execution consumes no inference tokens. The collector sums complete usage records only. Absent counts stay absent and partial totals carry usageComplete=false. Each inference has its own LLM_TIMEOUT_MS deadline. Wall time includes application and transport overhead.
+
+The tools and metrics packages have no model provider dependency. Each package's index.ts exports its public API. Workspace package manifests select TypeScript source for Bun and compiled JavaScript for Node. Vitest uses source aliases so tests run before building. The new tsconfig files inherit strict settings and limit builds to src.
+
+### Built-in contracts
+
+| File under packages/tools/src/builtins | Grant | Rules |
+| --- | --- | --- |
+| calculator.ts | calculator:execute | Finite numbers and add, subtract, multiply or divide. Zero divisors fail validation. Overflow fails output validation. JavaScript floating-point precision applies. |
+| current-datetime.ts | clock:read | Empty argument object. Returns a UTC ISO timestamp. |
+| text-analyzer.ts | text:analyze | Up to 100,000 UTF-16 code units. Counts whitespace-delimited words, Unicode code points and lines. CRLF counts as one break. Empty text has zero lines and a trailing break adds an empty line. |
+
+Only trusted code registers functions. The model cannot grant permissions. Timeout stops waiting and aborts the signal. Cancellation is cooperative and cannot forcibly stop synchronous JavaScript or a function that ignores its signal. The dispatcher is not a sandbox.
+
+### Register a tool in trusted code
+
+For a minimal example, import an existing implementation into a workspace package that depends on @research/tools. This runs directly without a model.
+
+```ts
+import { calculator, ToolDispatcher, ToolRegistry } from '@research/tools';
+
+const registry = new ToolRegistry();
+registry.register(calculator);
+const dispatcher = new ToolDispatcher(registry);
+const result = await dispatcher.execute(
+  { name: 'calculator', arguments: { operation: 'multiply', a: 847, b: 293 } },
+  { permissions: new Set(['calculator:execute']), signal: new AbortController().signal },
+);
+if (result.success) console.log(result.output);
+else console.error(result.error.code);
+```
+
+For a new implementation, follow the typed calculator example. Declare a strict input object, a JSON-compatible output schema and a unique permission. Use Tool<typeof inputSchema, typeof outputSchema> for the function contract. Registration does not grant permission. Include an explicit grant in the host only after reviewing the implementation. Test invalid inputs and denied access before exposing the definition to a model.
+
+### Verify without inference
+
+```powershell
+pnpm typecheck
+pnpm test
+pnpm build
+pnpm exec vitest run packages/tools packages/metrics packages/agent-core packages/llm/test/tool-calling.test.ts
+```
+
+Read registry.test.ts for discovery, builtins.test.ts for counting and arithmetic, dispatcher.test.ts for authorization and cancellation, collector.test.ts for missing usage, tool-calling.test.ts for mocked Ollama messages and tool-round.test.ts for the one-call limit.
 
 ## Run the LLM example
 
@@ -126,8 +195,8 @@ Read the API files in this order to trace a request.
 | apps/api/test/health.test.ts | Injects a request through Fastify's routing and serialization, checks status, content type and body, then closes the app. |
 | apps/api/package.json | Owns Fastify and the API development, start, build and check scripts. |
 | apps/api/tsconfig.json | Compiles only API source so tests stay out of the deployment output. |
-| packages/agent-core/src/index.ts | Exports nothing yet. The package boundary leaves runtime design open and keeps HTTP concerns separate. |
-| packages/agent-core/package.json | Defines the private library, its compiled entry point and build/check scripts. The API has no dependency on it yet. |
+| packages/agent-core/src/index.ts | Exports the single-round coordinator. |
+| packages/agent-core/package.json | Links the gateway, metrics and tools libraries. The API has no dependency on it. |
 | packages/agent-core/tsconfig.json | Gives the library its own source and output directories. |
 
 The workspace shares tooling while keeping runtime dependencies local to their owners.

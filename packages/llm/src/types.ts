@@ -1,4 +1,5 @@
 import type { z } from 'zod';
+import type { ToolCall, ToolDefinition } from '@research/tools';
 
 export interface LLMMessage {
   role: 'system' | 'user' | 'assistant';
@@ -23,12 +24,27 @@ export interface LLMResponse {
 }
 
 export interface LLMProvider {
+  generateWithTools?(request: ToolRequest): Promise<ToolResponse>;
   generate(request: LLMRequest): Promise<LLMResponse>;
   generateWithSchema?(
     request: LLMRequest,
     schema: z.core.JSONSchema.JSONSchema,
     options: { thinking: boolean },
   ): Promise<LLMResponse>;
+}
+
+export type ToolMessage = LLMMessage
+  | { role: 'assistant'; content: string; toolCalls: readonly ToolCall[] }
+  | { role: 'tool'; name: string; content: string; id?: string };
+
+export interface ToolRequest {
+  messages: readonly ToolMessage[];
+  tools: readonly ToolDefinition[];
+  signal?: AbortSignal;
+}
+
+export interface ToolResponse extends LLMResponse {
+  toolCalls: ToolCall[];
 }
 
 export interface StructuredGenerationOptions {

@@ -1,0 +1,17 @@
+{
+  "name": "@research/tools",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit"
+  },
+  "exports": {
+    "types": "./src/index.ts",
+    "bun": "./src/index.ts",
+    "default": "./dist/index.js"
+  },
+  "dependencies": {
+    "zod": "^4.1.0"
+  }
+}

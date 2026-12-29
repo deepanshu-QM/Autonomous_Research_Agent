@@ -1,6 +1,7 @@
 import type { GenerationStats } from './types.ts';
 
 export type LLMErrorCode =
+  | 'TOOL_CALLING_UNSUPPORTED'
   | 'INVALID_JSON'
   | 'SCHEMA_VALIDATION_ERROR'
   | 'STRUCTURED_OUTPUT_UNSUPPORTED'

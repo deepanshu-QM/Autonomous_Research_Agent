@@ -3,6 +3,7 @@ import type { z } from 'zod';
 import { parseStructured, toJsonSchema, recordUsage } from './structured.ts';
 import type {
   GenerationStats, LLMProvider, LLMRequest, LLMResponse,
+  ToolRequest, ToolResponse,
   StructuredGenerationOptions, StructuredLLMResponse,
 } from './types.ts';
 
@@ -20,6 +21,15 @@ export class LLMGateway {
 
   async generate(request: LLMRequest): Promise<LLMResponse> {
     return this.withDeadline(request, signal => this.provider.generate({ ...request, signal }));
+  }
+
+  async generateWithTools(request: ToolRequest): Promise<ToolResponse> {
+    return this.withDeadline(request, signal => {
+      if (!this.provider.generateWithTools) {
+        throw new LLMError('TOOL_CALLING_UNSUPPORTED', 'Provider lacks native tool calling');
+      }
+      return this.provider.generateWithTools({ ...request, signal });
+    });
   }
 
   async generateStructured<S extends z.ZodType>(
@@ -71,7 +81,7 @@ export class LLMGateway {
   }
 
   private async withDeadline<T>(
-    request: LLMRequest,
+    request: LLMRequest | ToolRequest,
     run: (signal: AbortSignal, checkDeadline: () => void) => Promise<T>,
   ): Promise<T> {
     if (!request.messages.length) {

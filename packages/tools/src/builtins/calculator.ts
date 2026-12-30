@@ -11,6 +11,7 @@ const outputSchema = z.strictObject({ result: z.number().finite() });
 export const calculator: Tool<typeof inputSchema, typeof outputSchema> = {
   name: 'calculator',
   description: 'Calculate a plus, minus, times or divided by b. Never divide by zero.',
+  retrySafe: true,
   permissions: ['calculator:execute'],
   inputSchema,
   outputSchema,

@@ -1,7 +1,8 @@
-import { Planner, TaskScheduler } from '@research/agent-core';
+import { contextConfig, Planner, TaskScheduler } from '@research/agent-core';
 import { LLMGateway, OllamaProvider, loadConfig } from '@research/llm';
 import { ToolRegistry, calculator, currentDateTime, textAnalyzer } from '@research/tools';
 
+const context = contextConfig(process.env);
 const controller = new AbortController();
 const cancel = () => controller.abort();
 process.once('SIGINT', cancel);
@@ -15,7 +16,8 @@ try {
   registry.register(currentDateTime);
   const permissions = new Set(['calculator:execute', 'clock:read', 'text:analyze']);
   const planner = new Planner({
-    gateway: new LLMGateway(new OllamaProvider(config), config.timeoutMs), registry, permissions,
+    context: { config: context },
+    gateway: new LLMGateway(new OllamaProvider({ ...config, maxOutputTokens: context.profile.maxGenerationTokens, contextWindow: context.profile.contextWindow }), config.timeoutMs), registry, permissions,
   });
   console.log(JSON.stringify({ model: config.model, limits: planner.config }));
   const result = await planner.plan({ objective, signal: controller.signal });

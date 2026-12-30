@@ -19,6 +19,8 @@ function prepare<I extends z.ZodType, O extends z.ZodType>(tool: Tool<I, O>) {
   return Object.freeze({
     name,
     allowed,
+    retrySafe: tool.retrySafe === true,
+    externallyIdempotent: tool.externallyIdempotent === true,
     describe: (): ToolDefinition => ({ name, description, parameters: structuredClone(parameters) }),
     async invoke(args: unknown, context: ToolExecutionContext) {
       if (!allowed(context.permissions)) return failure('PERMISSION_DENIED');

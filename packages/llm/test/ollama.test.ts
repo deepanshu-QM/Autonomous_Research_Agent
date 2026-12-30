@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { OllamaProvider, LLMGateway } from '../src/index.ts';
 
@@ -63,4 +64,14 @@ it('propagates cancellation while reading the body', async () => {
   http.mockResolvedValue(response);
   const gateway = new LLMGateway(provider, 5000);
   await expect(gateway.generate({ messages, signal: controller.signal })).rejects.toMatchObject({ code: 'CANCELLED' });
+});
+
+it('bounds generation and preserves usage on a truncated structured answer', async () => {
+  const limited = new OllamaProvider({ model: 'local', baseUrl: 'http://ollama.test', maxOutputTokens: 32 });
+  const gateway = new LLMGateway(limited, 1000);
+  http.mockResolvedValue(Response.json({ ...chat, done_reason: 'length', prompt_eval_count: 5, eval_count: 32 }));
+  await expect(gateway.generateStructured({ messages }, z.string())).rejects.toMatchObject({
+    code: 'INVALID_RESPONSE', stats: { attempts: 1, usage: { totalTokens: 37 } },
+  });
+  expect(http.mock.calls[0]?.[1]?.body).toContain('"num_predict":32');
 });

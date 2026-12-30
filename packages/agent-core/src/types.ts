@@ -58,13 +58,19 @@ export type AgentEvent = { runId: string; iteration: number; elapsedMs: number }
 
 export interface AgentConfig {
   gateway: Pick<LLMGateway, 'generateWithTools'>;
-  dispatcher: ToolDispatcher;
+  dispatcher: Pick<ToolDispatcher, 'registry' | 'execute'>;
+  usedUnsafe?: Set<string>;
+  durableReplay?: boolean;
+  context?: import('./context/runtime.ts').ContextOptions;
+  contextManaged?: boolean;
+  allowedTools?: ReadonlySet<string>;
   permissions: ReadonlySet<string>;
   budget?: Partial<ExecutionBudget>;
   onEvent?: (event: AgentEvent) => void;
 }
 
 export type AgentMetrics = ReturnType<MetricsCollector['snapshot']> & {
+  context?: import('./context/types.ts').ContextMetrics[];
   iterations: number;
   terminationReason: TerminationReason;
 };

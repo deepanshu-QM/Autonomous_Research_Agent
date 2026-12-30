@@ -1,7 +1,8 @@
-import { Agent } from '@research/agent-core';
+import { contextConfig, Agent } from '@research/agent-core';
 import { LLMGateway, OllamaProvider, loadConfig } from '@research/llm';
 import { ToolDispatcher, ToolRegistry, calculator, currentDateTime, textAnalyzer } from '@research/tools';
 
+const context = contextConfig(process.env);
 const controller = new AbortController();
 const cancel = () => controller.abort();
 process.once('SIGINT', cancel);
@@ -14,7 +15,8 @@ try {
   registry.register(currentDateTime);
   registry.register(textAnalyzer);
   const agent = new Agent({
-    gateway: new LLMGateway(new OllamaProvider(config), config.timeoutMs),
+    context: { config: context },
+    gateway: new LLMGateway(new OllamaProvider({ ...config, maxOutputTokens: context.profile.maxGenerationTokens, contextWindow: context.profile.contextWindow }), config.timeoutMs),
     dispatcher: new ToolDispatcher(registry),
     permissions: new Set(['calculator:execute', 'clock:read', 'text:analyze']),
     onEvent(event) {

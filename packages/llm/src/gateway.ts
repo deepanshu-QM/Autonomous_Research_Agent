@@ -75,6 +75,10 @@ export class LLMGateway {
       });
     } catch (error) {
       if (!(error instanceof LLMError)) throw error;
+      if (responses < stats.attempts && error.stats?.usage) {
+        recordUsage(stats, error.stats.usage);
+        responses++;
+      }
       if (responses === 0 || responses < stats.attempts) stats.usageComplete = false;
       throw new LLMError(error.code, error.message, { cause: error, stats });
     }

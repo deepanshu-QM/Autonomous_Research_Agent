@@ -1,3 +1,4 @@
+import { ContextMetricsSchema } from '../context/schemas.ts';
 import { z } from 'zod';
 
 export const TaskIdSchema = z.string().max(16).regex(/^T[1-9][0-9]*$/);
@@ -43,6 +44,7 @@ export const PlanValidationErrorSchema = z.strictObject({
 
 const count = z.int().nonnegative();
 export const PlanningMetricsSchema = z.strictObject({
+  context: z.array(ContextMetricsSchema).optional(),
   attempts: count, inferenceCalls: count, validationFailures: count, generatedTasks: count,
   inputTokens: count.optional(), outputTokens: count.optional(), totalTokens: count.optional(),
   usageComplete: z.boolean(),
@@ -54,6 +56,6 @@ export const PlanningResultSchema = z.discriminatedUnion('success', [
   z.strictObject({ ...common, success: z.literal(true), plan: PlanSchema, executionOrder: z.array(TaskIdSchema) }),
   z.strictObject({ ...common, success: z.literal(false), error: z.union([
     PlanValidationErrorSchema,
-    z.strictObject({ code: z.enum(['CANCELLED', 'TIMEOUT', 'PROVIDER_ERROR']), message: z.string() }),
+    z.strictObject({ code: z.enum(['CANCELLED', 'TIMEOUT', 'PROVIDER_ERROR', 'CONTEXT_OVERFLOW', 'INVALID_CONTEXT']), message: z.string() }),
   ]) }),
 ]);

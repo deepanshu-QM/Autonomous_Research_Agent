@@ -1,6 +1,7 @@
 import { MetricsCollector } from '@research/metrics';
 import { LLMError } from '@research/llm';
 import type { ToolCall } from '@research/tools';
+import { ContextRuntime } from './context/runtime.ts';
 import { resolveBudget } from './budget.ts';
 import type {
   AgentConfig, AgentEvent, AgentResult, AgentState, AgentStep, ExecutionBudget, TerminationReason,
@@ -36,6 +37,7 @@ export class Agent {
   async run(objective: string, caller?: AbortSignal): Promise<AgentResult> {
     if (!objective.trim()) throw new TypeError('An objective is required');
     const { gateway, dispatcher, permissions, onEvent } = this.config;
+    const runtime = new ContextRuntime(this.config.context);
     const budget = this.budget;
     const start = performance.now();
     const metrics = new MetricsCollector();
@@ -81,14 +83,16 @@ export class Agent {
       return {
         run: state.run, terminationReason: reason, steps: state.steps,
         ...(answer !== undefined && { answer }),
-        metrics: { ...metrics.snapshot(), iterations: state.steps.length, terminationReason: reason },
+        metrics: { ...metrics.snapshot(), context: runtime.metrics, iterations: state.steps.length, terminationReason: reason },
       };
     }
 
     state.run.status = 'running';
     emit({ type: 'run.started' });
     try {
-      const definitions = dispatcher.registry.describeAvailable(permissions);
+      const scope = this.config.allowedTools;
+      const definitions = dispatcher.registry.describeAvailable(permissions)
+        .filter(tool => !scope || scope.has(tool.name));
       for (let iteration = 1; iteration <= budget.maxIterations; iteration++) {
         const stop = interrupted();
         if (stop) return finish(stop);
@@ -99,11 +103,12 @@ export class Agent {
         const step: AgentStep = { iteration, inferenceDurationMs: 0, durationMs: 0, toolCalls: [], observations: [] };
         state.steps.push(step);
         emit({ type: 'inference.started' });
-        const response = await metrics.measureInference(() => gateway.generateWithTools({
-          messages: [...state.messages],
-          tools: state.toolCalls < budget.maxToolCalls ? definitions : [],
-          signal,
-        })).finally(() => {
+        const request = { messages: [...state.messages], tools: state.toolCalls < budget.maxToolCalls ? definitions : [], signal };
+        const measured: AgentConfig['gateway'] = {
+          generateWithTools: input => metrics.measureInference(() => gateway.generateWithTools(input)),
+        };
+        const response = await (this.config.contextManaged
+          ? measured.generateWithTools(request) : runtime.tools(measured, request)).finally(() => {
           step.inferenceDurationMs = performance.now() - began;
           step.durationMs = step.inferenceDurationMs;
         });
@@ -122,6 +127,7 @@ export class Agent {
         if (state.reportedTokens >= budget.maxTokens) return finish('max_tokens');
         // Reserve the entire batch before allowing its first operation.
         if (step.toolCalls.length > budget.maxToolCalls - state.toolCalls) return finish('max_tool_calls');
+        if (scope && step.toolCalls.some(call => !scope.has(call.name))) return finish('unrecoverable_error');
         state.messages.push({ role: 'assistant', content: response.content, toolCalls: step.toolCalls });
 
         for (const call of step.toolCalls) {
@@ -130,6 +136,12 @@ export class Agent {
           emit({ type: 'tool.requested', call });
           const beforeDispatch = interrupted();
           if (beforeDispatch) return finish(beforeDispatch);
+          const unsafe = this.config.usedUnsafe;
+          if (unsafe && !dispatcher.registry.get(call.name)?.retrySafe &&
+              !(this.config.durableReplay && dispatcher.registry.get(call.name)?.externallyIdempotent)) {
+            if (unsafe.has(call.name)) return finish('unrecoverable_error');
+            unsafe.add(call.name);
+          }
           state.toolCalls++;
           const result = await dispatcher.execute(call, { permissions, signal });
           metrics.recordTool(result);

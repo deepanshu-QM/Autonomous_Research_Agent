@@ -1,6 +1,330 @@
 # Autonomous research agent
 
-Milestone 6 adds planning and dependency scheduling alongside the bounded agent and single-round playground. Fastify still exposes only the health check. Tests run without Ollama.
+## Milestone 9 · Context engineering
+
+A prompt describes the task. Context assembly decides what the model sees on this particular call. A task can require a small set of facts from a much larger execution record. The context layer builds a temporary request, leaving the authoritative evidence, assistant calls and tool outputs in the original history.
+
+### Run the experiments
+
+Use the repository root, Bun and pnpm. Only the live benchmark needs Ollama. The restoration demo uses the PostgreSQL setup in the next section. Apply the migration before running durable objectives from an older installation.
+
+```powershell
+pnpm context --scenario small
+pnpm context --scenario long-history
+pnpm context --scenario large-observation
+pnpm context --scenario overflow
+pnpm context --scenario priority
+pnpm context --scenario dependencies
+pnpm context --scenario summary
+pnpm context:benchmark
+pnpm context:benchmark --live
+pnpm durable migrate
+pnpm context --scenario restore
+# Use the UUID printed by the previous command in a second process.
+pnpm context --scenario restore <run-id>
+pnpm exec vitest run packages/agent-core/test/context.test.ts
+pnpm typecheck
+pnpm test
+pnpm build
+```
+
+Use the dedicated PostgreSQL test settings below for `pnpm test:postgres`. The summary integration case forces an interruption after T1, resumes T2 and compares the old messages and summary before and after recovery.
+
+### Configuration and limits
+
+| Root .env setting | Default | Meaning |
+| --- | ---: | --- |
+| OLLAMA_MODEL | qwen3:4b in .env.example | Model used by live playgrounds |
+| CONTEXT_WINDOW | 4096 | Requested Ollama num_ctx and runtime window |
+| CONTEXT_MAX_GENERATION | 512 | Ollama num_predict for one response |
+| CONTEXT_RESERVED_OUTPUT | 512 | Output allowance, at least the generation cap |
+| CONTEXT_MARGIN | 256 | Additional room for provider formatting |
+| CONTEXT_SUMMARY | off | off, extract or model |
+
+A 4,096-token window with a 512-token reserve and 256-token margin gives 3,328 input tokens. The estimate includes framing, arguments, results, tool descriptions, JSON schemas and a default 48-token overhead. A separate ObjectiveBudget tracks consumption over the life of the objective. Actual usage is absent when the provider omits it. Missing usage never becomes a made-up token count.
+
+The fallback uses serialized UTF-8 byte length plus framing. This is deliberately conservative, can substantially overestimate and cannot guarantee an exact fit for every template. To use a compatible local tokenizer, set profile.strategy to model and supply `context.counter = tokenCounter(profile, { model, encode, render })`. The model identifier must match. The caller supplies the actual model encoder and chat template including schema rendering. No GPT-2 approximation, tokenizer download or extra service is used. Configuring num_ctx requests a size from Ollama. Check the loaded model with `ollama ps`.
+
+### Strategy choices and safety
+
+- Full history rejects oversize requests. Sliding retains recent optional groups. Priority ranks by mandatory/high/medium/low, direct dependency, task relevance, source and recency. The original order is restored after selection. Keeping the latest messages alone can hide an early fact.
+- Compressed mode removes duplicate optional history, filters ancillary preview/debugLog text and chooses items within capacity. Optional content has an omission list. Oversized unknown required fields or errors cause a safe overflow when they cannot fit. Complete assistant calls and their results stay together, including IDs and ordering.
+- The objective and task envelope are mandatory. The envelope contains the active revision number, requirements, verified direct dependency projections, allowed tools, remaining resources and previous failure. Evaluation keeps current tool arguments and outputs. Replanning uses the graph, verified result projections and failure reasons. Final synthesis reads verified scheduler results directly and performs no inference.
+- Extraction is deterministic. Model mode within orchestration asks for source indices using a Zod schema, then copies bounded excerpts from those records. It uses the same cancellation signal and objective ledger, reserves a call for the main request and cannot recursively summarize. The summary is accepted only if smaller than its sources and admitted by selection. A summary can still cost more tokens than simply dropping everything optional. Reusing a saved summary is scoped to its original attempt.
+- System instructions are separate from quoted data. Summaries never become system messages. Context projections exclude credentials, leases and raw database rows. A pattern check blocks common credential formats. It cannot recognize every secret or defeat all prompt injection. Keep confidential information out of model-facing fields. The dispatcher still checks application grants.
+- Original history remains in PostgreSQL. Additive migration 0001 creates context_summaries with a run FK, scope, version, time, model, references and derived JSON. A scope identifies the run and logical attempt. Snapshots predating these fields load with empty arrays. A cached response replays without another inference.
+
+### Measured benchmark
+
+The fixed cedar-json-v2 fixture places the code CEDAR-714 before eight distractors. Each live strategy receives the same JSON output schema, model and output cap. Success is an exact code match. Retention checks whether the assembled messages contain the code. The fixture explicitly labels the relevant item high priority. Offline runs show estimates and retention only. Use the live command to measure success and actual token usage.
+
+Single sequential Qwen3 4B run, with no competing Ollama benchmark requests. Times include assembly and inference. Model warm-up, prompt caching and sampling affect results.
+
+| Strategy | Input estimate | Reported input | Reported output | Time | Fact retained | Correct |
+| --- | ---: | ---: | ---: | ---: | --- | --- |
+| Full | 2457 | 381 | 15 | 2.54 s | yes | yes |
+| Sliding | 970 | 128 | 10 | 1.68 s | no | no |
+| Priority | 833 | 115 | 15 | 2.37 s | yes | yes |
+| Compressed with extractive summary | 1238 | 201 | 17 | 2.82 s | yes | yes |
+
+Priority saved 266 reported input tokens here. The summary preserved more background and increased cost compared with priority alone. One synthetic recall example does not predict quality for general research tasks. The initial free-text experiment hit generation limits. The published comparison uses constrained JSON for all four strategies.
+
+In a separate full orchestrator run, local Qwen3 4B returned 5 for 2 + 3 after four rejected responses of 512 tokens each, two retries and two plan revisions. The calculator executed once. Ollama reported 3,541 input and 2,907 output tokens across ten calls in 529.5 seconds of end-to-end time. The first planning request was estimated at 2,534 input tokens and actually used 364. This illustrates both conservative overestimation and the cost of unsuccessful generation. An output limit failure is distinct from an input context overflow.
+
+### File guide and assembly walkthrough
+
+The new engine modules live in packages/agent-core/src/context. Read them in the following order.
+
+| File | Responsibility |
+| --- | --- |
+| schemas.ts, types.ts | Zod shapes and inferred contracts for requests, profiles, items, results and measurements. |
+| model-profile.ts, budget-manager.ts | Parse environment values and reserve generation capacity before each call. |
+| token-counter.ts | Count text and whole rendered requests using the configured strategy. |
+| builder.ts | Create ordered groups with stable IDs and tool operation references. |
+| evidence.ts | Require completed scheduler output, select relevant evidence and attach verified task facts to summaries. |
+| validator.ts, errors.ts | Enforce message protocol, priorities, dependency presence, sensitive data checks and typed failures. |
+| observation-filter.ts, compressor.ts | Filter optional text on a copy and record changed item IDs. |
+| selector.ts | Choose the highest-ranked fitting groups with stable tie-breaking. |
+| summarizer.ts | Extract traceable history, optionally using model-selected indices, and render an untrusted derived item. |
+| assembler.ts | Coordinate one bounded pass and one optional summary admission. |
+| runtime.ts | Connect assembly to tool and structured calls, cancellation, metrics, shared budgets and restored summaries. |
+| index.ts and agent-core/src/index.ts | Export the public context API. |
+
+Read `assembler.ts` with this guide.
+
+| Lines | Operation |
+| --- | --- |
+| 11–15 | Select the counter and validate configuration. |
+| 17–23 | Check cancellation, start timing and validate the candidate request. |
+| 24–27 | Calculate the input allowance and validate original groups before any removal. |
+| 28–31 | Count messages plus schemas and record the unoptimized estimate. |
+| 32–36 | Filter observations and run selection with the capacity predicate. |
+| 37–44 | Initialize per-call metrics without inventing actual usage. |
+| 45–50 | Find omitted history, exclude retained duplicates and guard against summarizing an existing summary. |
+| 51–58 | Optionally summarize once, recheck cancellation, measure cost and construct a derived message. |
+| 59–69 | Require a reduction, insert after the objective, select again and keep only an admitted summary. |
+| 70–77 | Record selected and omitted IDs, new estimate, after/before ratio, input utilization and timing. |
+| 78–82 | Reject oversize context with required capacity, available capacity and metrics. |
+| 83–86 | Validate the final ordered groups and flatten only at the provider boundary. |
+| 89–94 | Record reported usage and signed error, calculated as estimate minus reported input. |
+
+Other changed files are grouped by integration point.
+
+- agent.ts, types.ts, tool-round.ts, planning/planner.ts and planning/schemas.ts connect standalone engine entry points and expose measurements or context errors.
+- orchestration/context-builder.ts, evaluator.ts, replanning.ts, synthesis.ts, orchestrator.ts and schemas.ts project evidence, bind the runtime to one objective and persist context metrics. Structured engine calls disable hidden gateway retries so corrections pass through assembly.
+- persistence/replay.ts, state.ts and checkpoints.ts restore summaries, verify references and preserve old records. database/src/schema.ts, repository.ts and drizzle/ define the new table and transaction.
+- llm/src/errors.ts and providers/ollama.ts add context failures and apply the configured provider limits. The low-level LLM API remains usable independently of the engine.
+- apps/playground/src/index.ts, agent.ts, plan.ts, orchestrate.ts and durable.ts wire the profile. context.ts provides scenarios. context-benchmark.ts compares the fixed fixture. Root package.json exposes both commands, .env.example lists the settings and AGENTS.md records the engineering boundaries.
+- agent-core/test/context.test.ts checks the pipeline. budget.test.ts and planning/planner.test.ts allow asynchronous preparation to finish before aborting an in-flight request. database/test/postgres.test.ts verifies durable summary recovery.
+
+## Milestone 8 · Durable objectives
+
+The original `pnpm orchestrate` command still runs in memory. Use `pnpm durable` to keep execution history across application restarts. This is operational state for one objective. It does not create long-term conversational memory or a public API.
+
+### Local setup
+
+Use pnpm, Bun, Docker Desktop with Linux containers, and PostgreSQL 17 via Compose. Keep the existing root .env if present. For a new installation copy .env.example, fill POSTGRES_PASSWORD with a unique random value of at least 16 characters and keep this file private. For an existing installation add the missing POSTGRES_* keys from the example. Use the same credentials as the initialized volume. Changing .env alone does not rotate a database password. The default port is 55432 on loopback only.
+
+```powershell
+pnpm install --frozen-lockfile
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
+# Set POSTGRES_PASSWORD before the first start.
+docker compose up -d --wait postgres
+pnpm durable health
+pnpm durable migrate
+pnpm durable demo
+pnpm durable list
+```
+
+The named agent_data volume survives container restarts. Use `docker compose stop postgres` to stop the database. Removing the volume destroys its contents. Use `pnpm --filter @research/database generate` after changing the Drizzle schema, review the generated SQL, then migrate. No automatic schema push runs on application startup.
+
+### CLI and recovery lab
+
+```powershell
+pnpm durable start "Use calculator to add 2 and 3"
+pnpm durable create "Count the words in Birds fly high"
+pnpm durable list
+pnpm durable inspect <run-id>
+pnpm durable resume <run-id>
+pnpm durable cancel <run-id>
+```
+
+Replace angle-bracket placeholders with the printed UUID. Start creates and executes. Create queues a pending objective. Both start the deadline at creation. Live runs need Ollama and the model configured in .env. Ctrl+C requests cancellation of a running command. The cancel command requires an unowned pending or interrupted run. Normal exits close the pool. Inspect includes raw prompts, arguments, observations and answers. Protect database access and avoid putting credentials into objectives.
+
+For a reproducible process crash without Ollama, run the following commands in order.
+
+```powershell
+pnpm durable demo-crash
+# Save the printed run ID. Intentional process exit 86 occurs after T1 commits.
+Start-Sleep -Seconds 125
+pnpm durable list
+# Wait until this run shows interrupted. Repeat list if it still shows running.
+pnpm durable resume-demo <run-id>
+pnpm durable inspect <run-id>
+```
+
+Expect T1 = 5 and T2 = 10. Only T2 should be scheduled in the second process. The PostgreSQL clock controls lease expiry. A VM clock jump or pause can make a host sleep inaccurate. An early claim is rejected. Resume before the original 15-minute objective deadline. The scripted provider uses real calculator dispatch. The script is restricted to the demonstration objective. The live provider uses `resume`. No automatic background recovery worker runs.
+
+### What survives a crash
+
+1. CheckpointManager.create writes a pending run with snapshot format 1, fixed limits, an absolute deadline and checkpoint sequence zero.
+2. A conditional database update claims one objective for a random owner. The lease lasts 120 seconds and renews every 40 seconds. An expired running row reads as interrupted. Each write checks the owner, unexpired lease and expected version, then advances the version. A stale process cannot overwrite a takeover.
+3. The engine validates the plan and checkpoints the scheduler. Every logical task attempt gets a stable run/ordinal key. The model never selects that key or a grant.
+4. Inference admission saves a charge before the call. An interrupted request still consumes an allowance. Unknown usage remains absent. Tool intent and its charge commit before dispatch. No SQL transaction waits for a model or tool.
+5. A transaction records the current recovery image, relational rows, event sequence and, at safe boundaries, a checkpoint. These boundaries include plan validation, attempt start, completion, retry, replanning, revision acceptance and termination.
+6. Resume checks the latest valid checkpoint against the newer transactional head. The head includes the complete post-checkpoint history. Recovery reconstructs the scheduler using current grants, restores completed results in dependency order, and replays the recorded prefix of an interrupted ReAct attempt. Recorded replies and confirmed observations incur no second inference or dispatch.
+7. Downtime counts toward the deadline. Incomplete attempts retain their original keys. The current lease and actor determine write authority. A corrupt or inconsistent recovery image requires investigation instead of rolling back past a potentially executed operation.
+
+| Recorded operation | Handling |
+| --- | --- |
+| Confirmed | Reuse the observation, including a recorded error. |
+| Pending and retrySafe | Retry within the remaining budget. |
+| Pending and externallyIdempotent | Reuse the original operation key for the same call. The external service must actually enforce that contract. |
+| Pending without a trusted replay contract | Stop in recovery_required. |
+| Uncertain external outcome or changed replay contract | Require manual reconciliation. |
+
+**Why exactly-once is difficult.** An external service can accept an operation immediately before the process dies. PostgreSQL cannot atomically commit that external effect together with a local success row. Check the external service by operation key before resolving ambiguity. There is deliberately no force-replay command. Only arithmetic, clock reads and text analysis are registered.
+
+Lifecycle states are pending, running, interrupted, completed, partially_completed, failed, cancelled, budget_exhausted and recovery_required. A budget-exhausted run can still contain useful partial results. The durable status and the original orchestrator result are both available in inspect.
+
+### Source map
+
+| Location | Responsibility |
+| --- | --- |
+| compose.yaml and .env.example | Loopback PostgreSQL, named volume, readiness probe and configuration template. |
+| packages/database/src/client.ts | Validated settings, postgres.js pool, Drizzle migration runner, health and shutdown. |
+| packages/database/src/schema.ts and drizzle/ | Nine relational tables, constraints, migration SQL and metadata. |
+| packages/database/src/repository.ts | Atomic claims, lease renewal, optimistic concurrency, relational projections and checkpoint inserts. |
+| packages/agent-core/src/persistence/repository.ts and memory.ts | Storage contract and deterministic implementation without SQL. |
+| persistence/state.ts and checkpoints.ts | Snapshot validation, scheduler restoration, ownership, history checks and terminal states. |
+| persistence/replay.ts | Recorded ReAct replies, tool intents, stable operation keys and observation reuse. |
+| orchestration/orchestrator.ts and budget.ts | Optional durable session, shared limits and recovery boundaries. |
+| packages/tools/src | Trusted replay metadata and operation keys passed through the dispatcher. |
+| apps/playground/src/durable.ts and scenario.ts | CLI composition, isolated fault injection and shared scripted provider. |
+
+The local design favors inspectability over storage efficiency. It stores complete JSONB images alongside relational projections and rewrites projections on saves. Bound objective sizes and protect the volume. There is no retention job, distributed worker, external reconciliation service or backup automation. A charged unconfirmed dispatch appears as an unsuccessful metric with zero recorded duration. Consult the operation status to distinguish that reservation from a confirmed failure.
+
+### Verification
+
+```powershell
+pnpm typecheck
+pnpm test
+pnpm build
+# Create a separate test database once with the default development user.
+docker compose exec -T postgres createdb -U agent research_agent_test
+$env:POSTGRES_DB = 'research_agent_test'
+$env:RUN_POSTGRES_TESTS = '1'
+pnpm test:postgres
+Remove-Item Env:RUN_POSTGRES_TESTS
+Remove-Item Env:POSTGRES_DB
+```
+
+The default tests use MemoryRepository and scripted inference. The opt-in PostgreSQL suite requires a database ending in _test and creates isolated runs for ownership, rollback and restart tests. Test records stay in that database for inspection.
+
+## Run an objective
+
+Use Bun and pnpm from the repository root. Install dependencies and configure Ollama as shown in the next section. The live command uses the root .env settings. For slow local inference, set LLM_TIMEOUT_MS=300000. Ctrl+C requests cancellation.
+
+```powershell
+pnpm orchestrate "Make two tasks. Use calculator to add 2 and 3, then use calculator to double the first result."
+pnpm orchestrate --scenario success
+pnpm orchestrate --scenario retry
+pnpm orchestrate --scenario replan
+pnpm orchestrate --scenario partial
+pnpm orchestrate --scenario budget
+pnpm exec vitest run packages/agent-core/test/orchestration.test.ts
+pnpm typecheck
+pnpm test
+pnpm build
+```
+
+The five scenarios use scripted inference with real tools. Partial and budget intentionally return exit code 1. Cancellation returns 130. The CLI prints task answers and aggregate metrics. Avoid sensitive objectives because observations, errors and generated text can appear in traces.
+
+| Scenario | Outcome | Inferences | Tools |
+| --- | --- | ---: | ---: |
+| success | T1 produces 5, T2 reads it and produces 10 | 7 | 2 |
+| retry | Missing evidence, then one successful retry | 8 | 2 |
+| replan | One accepted revision, T1 preserved | 9 | 2 |
+| partial | T1 only, recovery exhausted | 5 | 1 |
+| budget | T1 only, inference cap reached | 4 | 1 |
+
+The following condensed trace shows why T1 runs only once.
+
+```text
+objective.started -> plan.generated -> plan.validated
+T1 task.scheduled -> task.started -> evaluation.completed success -> task.completed
+T2 task.scheduled -> task.started -> evaluation.completed failure -> task.failed
+   Missing successful observation for calculator
+T2 replanning.started -> plan.revised
+T2 task.scheduled -> task.started -> evaluation.completed success -> task.completed
+objective.completed
+T1: 5
+T2: 10
+```
+
+### Application configuration
+
+```ts
+import { AgentOrchestrator } from '@research/agent-core';
+
+// Use the gateway and dispatcher constructed in apps/playground/src/orchestrate.ts.
+const orchestrator = new AgentOrchestrator({
+  gateway, dispatcher, permissions: new Set(['calculator:execute']),
+  config: {
+    maxPlanningCalls: 4, maxLLMCalls: 30, maxToolCalls: 20,
+    maxTaskAttempts: 16, attemptsPerTask: 2, maxRevisions: 2,
+    maxTokens: 50_000, maxDurationMs: 900_000,
+  },
+  onEvent: event => console.log(event.type, event.taskId),
+});
+const result = await orchestrator.run('Compute 7 times 8', AbortSignal.timeout(300_000));
+console.log(result.status, result.answer, result.terminationReason);
+```
+
+These are the default limits. Planning calls include initial generation, validation retries and revisions. Each accepted revision resets the local attempt counter for unfinished work. The objective counters and deadline never reset. The planner retains its three-attempt limit and the inner agent retains its iteration and consecutive failure limits. The planner and gateway can time out earlier than the objective. Cancellation is cooperative. An abort cannot forcibly interrupt arbitrary synchronous JavaScript.
+
+### Architecture and file guide
+
+The implementation lives in packages/agent-core/src/orchestration. Start with the public AgentOrchestrator.run method. Each invocation creates fresh state so reusing an instance never shares completed results.
+
+| File | What to study |
+| --- | --- |
+| schemas.ts | Strict Zod contracts for configuration, attempts, evaluations, decisions, revisions, events and final results. |
+| types.ts | TypeScript derives the equivalent types through z.infer. |
+| budget.ts | ObjectiveBudget.check enforces the deadline and caller cancellation. infer admits one call, records provider usage even on structured validation errors, and timed tracks phase durations. |
+| context-builder.ts | TaskContextBuilder.build fetches direct completed parents only and includes expected outcome, task scope, remaining budget and prior failure. |
+| evaluator.ts | TaskEvaluator.evaluate rejects missing evidence, terminal tool errors and contradictory plain numeric calculator answers. Structured review checks semantics and, on the last task, objective coverage. |
+| recovery-policy.ts | RecoveryPolicy.decide picks retry, replan or stop from trusted limits and replay safety. |
+| replanning.ts | revise merges new work with the fixed completed subgraph, validates the entire DAG and restores trusted outputs in topological order. |
+| synthesis.ts | synthesize assembles accepted answers in scheduler order without another inference. |
+| orchestrator.ts | Coordinates the components, stores attempts and revision history, and emits cloned events. |
+| index.ts and ../index.ts | Export the public contracts and orchestrator through @research/agent-core. |
+| ../types.ts and ../agent.ts | Optional task scope filters discovery and dispatch. A shared set prevents repeating unsafe tools within or across ReAct runs. |
+| ../../test/orchestration.test.ts | Scripted provider exercises the real gateway, dispatcher, scheduler and orchestrator. |
+
+In packages/tools/src, types.ts defines optional retrySafe metadata and registry.ts captures the trusted value during registration. The builtins/calculator.ts, current-datetime.ts and text-analyzer.ts tools each opt in. A clock read is safe to repeat even though its value can change. Unmarked tools may run once per tool name per objective. The CLI in apps/playground/src/orchestrate.ts wires trusted grants and selects a live or scripted provider. The live orchestration CLI caps each model reply at 512 generated tokens to bound long CPU generations. Long plans can hit this limit. packages/llm/src/providers/ollama.ts translates the optional cap into num_predict and rejects a length-truncated reply. packages/llm/src/gateway.ts carries its reported usage through structured generation errors. packages/llm/test/ollama.test.ts verifies both behaviors. Root package.json adds the Bun command. AGENTS.md records the new scope and safety rules.
+
+### Reading the orchestration loop
+
+In orchestrator.ts, emit saves a timestamp and isolates listeners. finish cancels unfinished descendants before their parents, derives the terminal status from the scheduler, and validates the result. execute checks resources, builds context, creates a scoped Agent, records actual observations and asks the evaluator for a decision.
+
+| Lines | Operation |
+| --- | --- |
+| 172–188 | Check the budget and generate a plan only if recovery did not restore one. |
+| 190–213 | Resume pending replanning, validate a candidate and checkpoint the accepted revision. |
+| 214–222 | Select the next ready task and recover the correct attempt number. |
+| 223–232 | Execute, evaluate and checkpoint a successful result. |
+| 233–247 | Determine whether replay is safe, check remaining resources and checkpoint the retry. |
+| 248–258 | Block dependents after permanent failure and either stop or save a pending revision. |
+| 259–264 | Check ownership, handle interruption and clear the deadline. |
+
+### Guarantees and limits
+
+- The model cannot increase grants or budgets. A task can only narrow available tools. Structured output validates shape. Tool observations are still untrusted data.
+- Revisions must preserve unfinished IDs, expected outcomes, prior dependencies and required capabilities. They may add helper tasks within existing graph limits. Permanent failure stops the objective, including other independent pending branches.
+- taskFailures counts failed evaluations, including recovered attempts. replans counts requests. revisions stores accepted changes only. Phase durations include their nested calls, so avoid adding inference latency twice.
+- llm.usageComplete indicates whether every call provided usage. Missing totals remain absent. A response can cross the token threshold before usage is available. Budget checks prevent further work once the threshold is reached.
+- The last review checks coverage using earlier results. Semantic judgments can still be wrong. A completed run means all scheduled tasks passed these checks. Use domain-specific deterministic validators for stronger guarantees. No database, persistent resume, parallel workers or unrestricted tools are included.
 
 ## Generate a plan with Qwen3 4B
 

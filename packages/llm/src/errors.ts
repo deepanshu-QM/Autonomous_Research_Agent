@@ -1,6 +1,8 @@
 import type { GenerationStats } from './types.ts';
 
 export type LLMErrorCode =
+  | 'CONTEXT_OVERFLOW'
+  | 'INVALID_CONTEXT'
   | 'TOOL_CALLING_UNSUPPORTED'
   | 'INVALID_JSON'
   | 'SCHEMA_VALIDATION_ERROR'

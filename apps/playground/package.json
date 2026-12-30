@@ -7,6 +7,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@research/database": "workspace:*",
     "@research/llm": "workspace:*",
     "@research/tools": "workspace:*",
     "@research/metrics": "workspace:*",

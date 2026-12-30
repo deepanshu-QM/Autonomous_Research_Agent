@@ -77,6 +77,8 @@ it.each(['CANCELLED', 'TIMEOUT'])('stops during inference on %s and releases tim
   const controller = new AbortController();
   generateWithSchema.mockImplementation(pending);
   const result = planner.plan({ ...request, signal: controller.signal });
+  // Wait for asynchronous context assembly before cancelling an in-flight request.
+  await vi.advanceTimersByTimeAsync(0);
   if (code === 'CANCELLED') controller.abort();
   await vi.advanceTimersByTimeAsync(100);
   expect(await result).toMatchObject({ success: false, error: { code }, metrics: { inferenceCalls: 1 } });

@@ -8,6 +8,7 @@ const outputSchema = z.strictObject({ wordCount: count, characterCount: count, l
 export const textAnalyzer: Tool<typeof inputSchema, typeof outputSchema> = {
   name: 'text_analyzer',
   description: 'Count words, Unicode code points and lines in the supplied text.',
+  retrySafe: true,
   permissions: ['text:analyze'],
   inputSchema,
   outputSchema,

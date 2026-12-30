@@ -16,11 +16,14 @@ export interface ToolCall {
 export interface ToolExecutionContext {
   readonly permissions: ReadonlySet<string>;
   readonly signal: AbortSignal;
+  readonly idempotencyKey?: string;
 }
 
 export interface Tool<I extends z.ZodType, O extends z.ZodType> {
   readonly name: string;
   readonly description: string;
+  readonly retrySafe?: boolean;
+  readonly externallyIdempotent?: boolean;
   readonly permissions: readonly string[];
   readonly inputSchema: I;
   readonly outputSchema: O;

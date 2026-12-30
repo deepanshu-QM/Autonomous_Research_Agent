@@ -4,6 +4,11 @@
   "type": "module",
   "packageManager": "pnpm@11.25.0",
   "scripts": {
+    "test:postgres": "node --env-file=.env node_modules/vitest/vitest.mjs run packages/database/test/postgres.test.ts",
+    "context": "bun apps/playground/src/context.ts",
+    "context:benchmark": "bun apps/playground/src/context-benchmark.ts",
+    "durable": "bun apps/playground/src/durable.ts",
+    "orchestrate": "bun apps/playground/src/orchestrate.ts",
     "plan": "bun apps/playground/src/plan.ts",
     "agent": "bun apps/playground/src/agent.ts",
     "playground": "bun apps/playground/src/index.ts",

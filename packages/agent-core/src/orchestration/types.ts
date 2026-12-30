@@ -1,0 +1,12 @@
+import type { z } from 'zod';
+import type * as s from './schemas.ts';
+export type OrchestratorConfig = z.infer<typeof s.OrchestratorConfigSchema>;
+export type TaskEvaluation = z.infer<typeof s.TaskEvaluationSchema>;
+export type TaskExecutionResult = z.infer<typeof s.TaskExecutionResultSchema>;
+export type RecoveryDecision = z.infer<typeof s.RecoveryDecisionSchema>;
+export type PlanExecutionState = z.infer<typeof s.PlanExecutionStateSchema>;
+export type ReplanningRequest = z.infer<typeof s.ReplanningRequestSchema>;
+export type PlanRevision = z.infer<typeof s.PlanRevisionSchema>;
+export type ExecutionEvent = z.infer<typeof s.ExecutionEventSchema>;
+export type ObjectiveRun = z.infer<typeof s.ObjectiveRunSchema>;
+export type ObjectiveResult = z.infer<typeof s.ObjectiveResultSchema>;

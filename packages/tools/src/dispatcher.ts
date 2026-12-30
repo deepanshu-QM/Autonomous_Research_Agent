@@ -36,7 +36,7 @@ export class ToolDispatcher {
       signal.addEventListener('abort', onAbort, { once: true });
     });
     try {
-      const pending = tool.invoke(call.arguments, { permissions: new Set(context.permissions), signal });
+      const pending = tool.invoke(call.arguments, { ...context, permissions: new Set(context.permissions), signal });
       const result = await Promise.race([pending, aborted]);
       if (performance.now() - start >= this.timeoutMs) deadline.abort(reason);
       return signal.aborted ? stopped() : result;

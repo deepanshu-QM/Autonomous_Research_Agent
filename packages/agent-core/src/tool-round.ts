@@ -1,4 +1,5 @@
 import { LLMError, type LLMGateway, type ToolMessage } from '@research/llm';
+import { ContextRuntime, type ContextOptions } from './context/runtime.ts';
 import { MetricsCollector } from '@research/metrics';
 import type { ToolDispatcher, ToolExecutionContext } from '@research/tools';
 
@@ -7,6 +8,7 @@ interface RoundOptions extends ToolExecutionContext {
   gateway: Pick<LLMGateway, 'generateWithTools'>;
   dispatcher: ToolDispatcher;
   metrics?: MetricsCollector;
+  context?: ContextOptions;
 }
 
 export async function runToolRound(options: RoundOptions) {
@@ -19,11 +21,12 @@ export async function runToolRound(options: RoundOptions) {
     { role: 'user', content: objective },
   ];
 
+  const runtime = new ContextRuntime(options.context);
   async function infer(select: boolean) {
     if (signal.aborted) throw new LLMError('CANCELLED', 'Round cancelled');
-    const response = await metrics.measureInference(() => gateway.generateWithTools({
-      messages: [...messages], tools: select ? definitions : [], signal,
-    }));
+    const response = await runtime.tools({
+      generateWithTools: input => metrics.measureInference(() => gateway.generateWithTools(input)),
+    }, { messages: [...messages], tools: select ? definitions : [], signal });
     if (signal.aborted) throw new LLMError('CANCELLED', 'Round cancelled');
     if (response.toolCalls.length > (select ? 1 : 0)) {
       throw new LLMError('INVALID_RESPONSE', 'Only one tool call is allowed in the first response');
@@ -36,7 +39,7 @@ export async function runToolRound(options: RoundOptions) {
 
   const first = await infer(true);
   const call = first.toolCalls[0];
-  if (!call) return { answer: first.content, metrics: metrics.snapshot() };
+  if (!call) return { answer: first.content, metrics: { ...metrics.snapshot(), context: runtime.metrics } };
 
   const observation = await dispatcher.execute(call, { permissions, signal });
   metrics.recordTool(observation);
@@ -48,5 +51,5 @@ export async function runToolRound(options: RoundOptions) {
         : { success: false, error: observation.error }) },
   );
   const final = await infer(false);
-  return { call, observation, answer: final.content, metrics: metrics.snapshot() };
+  return { call, observation, answer: final.content, metrics: { ...metrics.snapshot(), context: runtime.metrics } };
 }

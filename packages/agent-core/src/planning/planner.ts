@@ -4,8 +4,11 @@ import type { ToolRegistry } from '@research/tools';
 import { PlanSchema, PlanningConfigSchema, PlanningRequestSchema } from './schemas.ts';
 import { validatePlan } from './validator.ts';
 import type { Plan, PlanningConfig, PlanningMetrics, PlanningRequest, PlanningResult, PlanValidationError } from './types.ts';
+import { ContextRuntime, type ContextOptions } from '../context/runtime.ts';
 
 interface PlannerOptions {
+  context?: ContextOptions;
+  runtime?: ContextRuntime;
   gateway: Pick<LLMGateway, 'generateStructured'>;
   registry: Pick<ToolRegistry, 'describeAvailable'>;
   permissions: ReadonlySet<string>;
@@ -28,6 +31,7 @@ export class Planner {
     const { gateway, registry, permissions } = this.options;
     const { maxTasks, maxAttempts, maxDurationMs, maxDependenciesPerTask } = this.config;
     const collector = new MetricsCollector();
+    const runtime = this.options.runtime ?? new ContextRuntime(this.options.context);
     let attempts = 0;
     let validationFailures = 0;
     const deadline = new AbortController();
@@ -39,6 +43,7 @@ export class Planner {
     function metrics(generatedTasks: number): PlanningMetrics {
       const { llm, totalDurationMs } = collector.snapshot();
       return {
+        context: runtime.metrics.filter(m => m.phase === 'planning'),
         attempts, validationFailures, generatedTasks, inferenceCalls: llm.inferenceCalls,
         inputTokens: llm.inputTokens, outputTokens: llm.outputTokens, totalTokens: llm.totalTokens,
         usageComplete: llm.usageComplete, inferenceLatencyMs: llm.latencyMs, totalPlanningDurationMs: totalDurationMs,
@@ -77,13 +82,16 @@ export class Planner {
         attempts++;
         let candidate: Plan;
         try {
-          const response = await gateway.generateStructured({
+          const response = await runtime.structured(gateway, 'planning', {
             messages: [{ role: 'system', content: prompt + correction }, { role: 'user', content: objective }],
             signal,
-          }, PlanSchema, { maxRetries: 0, thinking: false });
+          }, PlanSchema);
           collector.recordInference(performance.now() - start, response.usage);
           candidate = response.data;
         } catch (error) {
+          if (error instanceof LLMError && (error.code === 'CONTEXT_OVERFLOW' || error.code === 'INVALID_CONTEXT')) {
+            return failed({ code: error.code, message: error.message });
+          }
           const stats = error instanceof LLMError ? error.stats : undefined;
           if (stats?.attempts !== 0) collector.recordInference(performance.now() - start, stats?.usage);
           const stop = interrupted();

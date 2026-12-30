@@ -20,6 +20,7 @@ function encodeMessage(message: ToolMessage) {
 const chatResponse = z.object({
   model: z.string().min(1),
   done: z.literal(true),
+  done_reason: z.string().optional(),
   message: z.object({
     role: z.literal('assistant'),
     content: z.string(),
@@ -41,7 +42,12 @@ export class OllamaProvider implements LLMProvider {
   private readonly endpoint: string;
   private readonly model: string;
 
-  constructor(config: { baseUrl: string; model: string }) {
+  private readonly contextWindow: number | undefined;
+  private readonly maxOutputTokens: number | undefined;
+
+  constructor(config: { baseUrl: string; model: string; maxOutputTokens?: number; contextWindow?: number }) {
+    this.contextWindow = z.int().positive().optional().parse(config.contextWindow);
+    this.maxOutputTokens = z.int().positive().optional().parse(config.maxOutputTokens);
     this.endpoint = config.baseUrl.replace(/\/+$/, '') + '/api/chat';
     this.model = config.model;
   }
@@ -82,7 +88,8 @@ export class OllamaProvider implements LLMProvider {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         redirect: 'error',
-        body: JSON.stringify({ model: this.model, messages: messages.map(encodeMessage), stream: false, ...options }),
+        body: JSON.stringify({ model: this.model, messages: messages.map(encodeMessage), stream: false,
+          ...(this.maxOutputTokens && { options: { num_predict: this.maxOutputTokens, num_ctx: this.contextWindow } }), ...options }),
         signal: signal ?? null,
       });
       body = await response.text();
@@ -117,6 +124,11 @@ export class OllamaProvider implements LLMProvider {
     const result: ToolResponse = { model, content: message.content, toolCalls };
     if (inputTokens !== undefined && outputTokens !== undefined) {
       result.usage = { inputTokens, outputTokens, totalTokens: inputTokens + outputTokens };
+    }
+    if (parsed.data.done_reason === 'length') {
+      throw new LLMError('INVALID_RESPONSE', 'Ollama truncated the response', {
+        stats: { attempts: 1, usageComplete: !!result.usage, ...(result.usage && { usage: result.usage }) },
+      });
     }
     return result;
   }

@@ -63,6 +63,8 @@ it.each(['user_cancelled', 'deadline_exceeded'])('interrupts inference on %s', a
   const controller = new AbortController();
   const { agent, requests } = setup([pending], { budget: { maxDurationMs: 100 } });
   const result = agent.run('wait', controller.signal);
+  // Wait for asynchronous context assembly before cancelling an in-flight request.
+  await vi.advanceTimersByTimeAsync(0);
   if (reason === 'user_cancelled') controller.abort();
   await vi.advanceTimersByTimeAsync(100);
   expect((await result).terminationReason).toBe(reason);

@@ -1,0 +1,26 @@
+{
+  "name": "@research/database",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc -p tsconfig.json",
+    "generate": "drizzle-kit generate"
+  },
+  "exports": {
+    "types": "./src/index.ts",
+    "bun": "./src/index.ts",
+    "default": "./dist/index.js"
+  },
+  "dependencies": {
+    "@research/agent-core": "workspace:*",
+    "drizzle-orm": "^0.45.1",
+    "postgres": "^3.4.7",
+    "zod": "^4.1.0"
+  },
+  "devDependencies": {
+    "@research/llm": "workspace:*",
+    "@research/tools": "workspace:*",
+    "drizzle-kit": "^0.31.8"
+  }
+}

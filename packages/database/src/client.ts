@@ -16,6 +16,7 @@ export function connect(env: NodeJS.ProcessEnv) {
   const c = parsed.data;
   const pool = postgres({ host: c.POSTGRES_HOST, port: c.POSTGRES_PORT, database: c.POSTGRES_DB,
     username: c.POSTGRES_USER, password: c.POSTGRES_PASSWORD, max: c.POSTGRES_POOL_SIZE,
+    connection: { statement_timeout: 10000, lock_timeout: 5000 },
     connect_timeout: 5, idle_timeout: 20, onnotice: () => {} });
   const db = drizzle(pool);
   return {

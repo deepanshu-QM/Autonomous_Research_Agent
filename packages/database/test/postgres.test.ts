@@ -1,3 +1,10 @@
+import {SecurityRepository} from '../src/index.ts';
+import {ApprovalManager,ApprovalPending,type Binding} from '@research/security';
+import { DatasetManager, EvaluationConfig, EvaluationRunner, ExperimentManager, presets, compare } from '@research/evaluation';
+import { PostgresEvaluationRepository } from '../src/index.ts';
+import { MemoryManager, type DraftMemory } from '@research/agent-core';
+import { PostgresMemoryRepository } from '../src/index.ts';
+import { embeddings, revisions, sources, retrievals, relationships } from '../src/memory-schema.ts';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { eq, sql } from 'drizzle-orm';
 import { contextConfig, AgentOrchestrator, CheckpointManager, Snapshot } from '@research/agent-core';
@@ -20,6 +27,23 @@ describe.skipIf(process.env.RUN_POSTGRES_TESTS !== '1')('PostgreSQL durability',
     manager = new CheckpointManager(repo);
   }, 30000);
   afterAll(async () => { await client?.close(); });
+
+  it('commits exactly one concurrent approval consumption and its audit event',async()=>{
+    const runId=await manager.create('Approval race');
+    const store=new SecurityRepository(client.db);
+    const approvals=new ApprovalManager(store);
+    const binding:Binding={runId,principal:{id:'dev',workspace:'test',roles:[]},
+      resource:{owner:'dev',workspace:'test',target:'demo'},key:'first',tool:'calculator',operation:'add',
+      args:{a:2,b:3},risk:'compute',version:1};
+    await expect(approvals.authorize(binding)).rejects.toBeInstanceOf(ApprovalPending);
+    const [pending]=await store.list(runId);
+    const reviewer={id:'human',workspace:'test',roles:['approver']};
+    expect(await approvals.decide({id:pending!.id,action:'approved'},reviewer)).toBe(true);
+    const results=await Promise.all([approvals.authorize(binding),approvals.authorize(binding)]);
+    expect(results.filter(Boolean)).toHaveLength(1);
+    await expect(client.db.execute(sql`delete from security_audit where run_id=${runId}`)).rejects.toThrow();
+    expect((await store.history(runId)).map(e=>e.reason).sort()).toEqual(['approved','consumed','pending']);
+  });
 
   it('elects one owner, rejects stale versions and fences the expired owner', async () => {
     const id = await manager.create('race');
@@ -115,4 +139,73 @@ describe.skipIf(process.env.RUN_POSTGRES_TESTS !== '1')('PostgreSQL durability',
     expect(fresh.summaries).toEqual(saved.summaries);
     expect(await client.db.select().from(summaries).where(eq(summaries.runId, id))).toHaveLength(1);
   }, 30000);
+
+  it('isolates scopes and filters exact cosine, full text and hybrid candidates',async()=>{
+    const store = new PostgresMemoryRepository(client.db);
+    const scope = {kind:'user' as const,owner:crypto.randomUUID(),project:'test'};
+    const identity = {model:'fixture',version:'1',dimensions:2};
+    const provider = {identity,async embed(){return {...identity,vector:[1,0]};}};
+    const mem = new MemoryManager(store,scope,provider,{consolidationLimit:2});
+    const draft:DraftMemory = {type:'semantic',content:'Orchid deploy',source:'execution',verification:'verified',
+      confidence:1,importance:1,subject:'release',refs:['a'],expires:null};
+    const one = await mem.write(draft);
+    const two = await mem.write({...draft,content:'Orchid publish',refs:['b']});
+    expect((await mem.write(draft)).id).toBe(one.id);
+    expect(await mem.duplicateCandidates(one.id)).toEqual([two.id]);
+    expect((await mem.read(two.id))?.status).toBe('active');
+    for (const mode of ['semantic','hybrid','lexical'] as const) {
+      const rows = await mem.search({text:'Orchid',mode,source:'execution',verification:'verified',type:'semantic'});
+      expect(rows.results).toHaveLength(2);
+      if (mode !== 'lexical') expect(rows.results[0]?.semantic).toBeCloseTo(1);
+    }
+    for (const patch of [{owner:'other'},{project:'other'},{kind:'workspace' as const}]) {
+      const other = new MemoryManager(store,{...scope,...patch},provider);
+      expect(await other.read(one.id)).toBeUndefined();
+      expect((await other.search({text:'Orchid'})).results).toHaveLength(0);
+      await expect(store.remove(other.scope,one.id,1)).rejects.toThrow();
+    }
+    const incompatible = {...identity,dimensions:3,version:'2'};
+    const alt = new MemoryManager(store,scope,{identity:incompatible,async embed(){return {...incompatible,vector:[1,0,0]};}});
+    expect((await alt.search({text:'Orchid',mode:'semantic'})).results).toHaveLength(0);
+    expect((await alt.search({text:'Orchid',mode:'hybrid'})).results.every(r=>!r.semantic)).toBe(true);
+    expect((await mem.search({text:'Orchid',source:'model'})).results).toHaveLength(0);
+    expect((await mem.search({text:'Orchid',until:new Date(0).toISOString()})).results).toHaveLength(0);
+    expect((await mem.consolidate(one.id,two.id)).kind).toBe('conflict');
+    expect((await mem.consolidate(one.id,two.id,true)).kind).toBe('superseded');
+    expect((await mem.read(one.id))?.status).toBe('superseded');
+    expect((await mem.read(two.id))?.refs).toEqual(['a','b']);
+    await expect(mem.update(two.id,1,{importance:.5})).rejects.toThrow();
+    expect(await mem.measureStorage()).toBeGreaterThan(0);
+    await mem.delete(two.id);
+    expect(await mem.read(two.id)).toBeUndefined();
+    for (const t of [embeddings,revisions,sources,retrievals]) {
+      expect(await client.db.select().from(t).where(eq(t.memoryId,two.id))).toHaveLength(0);
+    }
+    expect(await client.db.select().from(relationships).where(eq(relationships.target,two.id))).toHaveLength(0);
+    const expired = await mem.write({...draft,expires:new Date(0).toISOString()});
+    expect(expired.status).toBe('expired');
+    expect((await mem.search({text:'Orchid'})).results).toHaveLength(0);
+    await mem.delete(one.id);
+    await mem.delete(expired.id);
+  },30000);
+
+  it('round trips experiment records, keeps task labels isolated and links durable evidence',async()=>{
+    const store = new PostgresEvaluationRepository(client.db);
+    const dataset = await new DatasetManager().load('packages/evaluation/datasets/benchmark-v1.jsonl');
+    const runner = new EvaluationRunner({durable:manager,gateway:new LLMGateway(scenario('success'),10000)});
+    const config = {settings:EvaluationConfig.parse({window:16000}),configs:[presets[2]!],
+      suite:{id:'tiny',tasks:['arithmetic-001']},metadata:{model:'scripted'}};
+    const report = await new ExperimentManager(runner,store).run(dataset,config);
+    const saved = await store.load(report.experiment.id);
+    expect(saved.results).toEqual(report.results);
+    expect(saved.results[0]?.passed).toBe(false);
+    const objective=saved.results[0]?.trace.objectiveId;
+    expect(objective).toBeDefined();
+    const history=await manager.latest(objective!);
+    expect(history.data.run.objective).toBe(dataset.tasks[0]?.objective);
+    expect(history.data.run.execution?.states.every(s=>s.status==='completed')).toBe(true);
+    expect(compare(saved,saved,'planned','planned').success?.value).toBe(0);
+    await expect(store.save(saved.results[0]!)).rejects.toThrow();
+    await expect(new ExperimentManager(runner,store).run({...dataset,tasks:dataset.tasks.slice(0,1)},config)).rejects.toThrow();
+  },60000);
 });

@@ -1,3 +1,4 @@
+import { ReliabilityError } from '@research/reliability';
 import { LLMError, type LLMGateway, type TokenUsage } from '@research/llm';
 import { MetricsCollector } from '@research/metrics';
 import type { OrchestratorConfig } from './types.ts';
@@ -39,7 +40,7 @@ export class ObjectiveBudget {
   check() {
     const left = this.remaining();
     if (this.deadline.signal.aborted || left.maxDurationMs <= 0) this.stop = 'deadline_exceeded';
-    else if (this.signal.aborted) this.stop = 'cancelled';
+    else if (this.signal.aborted) this.stop = this.signal.reason instanceof ReliabilityError && this.signal.reason.category==='timeout'?'deadline_exceeded':'cancelled';
     else if (left.maxTokens < 0) this.stop = 'max_tokens';
     if (this.stop) throw new Error(this.stop);
     return left;

@@ -1,3 +1,5 @@
+import {requireLocalDestination,hasSecret} from '@research/security';
+import { retryAfter } from '@research/reliability';
 import { z } from 'zod';
 import { LLMError } from '../errors.ts';
 import type { LLMProvider, LLMRequest, LLMResponse, ToolMessage, ToolRequest, ToolResponse } from '../types.ts';
@@ -39,13 +41,18 @@ const chatResponse = z.object({
 const errorResponse = z.object({ error: z.string() });
 
 export class OllamaProvider implements LLMProvider {
+  private readonly sampling: { temperature?: number; seed?: number };
   private readonly endpoint: string;
   private readonly model: string;
 
   private readonly contextWindow: number | undefined;
   private readonly maxOutputTokens: number | undefined;
 
-  constructor(config: { baseUrl: string; model: string; maxOutputTokens?: number; contextWindow?: number }) {
+  constructor(config: { temperature?: number; seed?: number; baseUrl: string; model: string; maxOutputTokens?: number; contextWindow?: number }) {
+    this.sampling = {
+      ...(config.temperature !== undefined && { temperature: z.number().min(0).max(2).parse(config.temperature) }),
+      ...(config.seed !== undefined && { seed: z.int().nonnegative().parse(config.seed) }),
+    };
     this.contextWindow = z.int().positive().optional().parse(config.contextWindow);
     this.maxOutputTokens = z.int().positive().optional().parse(config.maxOutputTokens);
     this.endpoint = config.baseUrl.replace(/\/+$/, '') + '/api/chat';
@@ -81,6 +88,8 @@ export class OllamaProvider implements LLMProvider {
     { messages, signal }: LLMRequest | ToolRequest,
     options?: { format?: z.core.JSONSchema.JSONSchema; think: boolean; tools?: readonly unknown[] },
   ): Promise<ToolResponse> {
+    requireLocalDestination(this.endpoint);
+    if(hasSecret(messages))throw new LLMError('INVALID_REQUEST','Sensitive prompt');
     let response: Response;
     let body: string;
     try {
@@ -89,7 +98,7 @@ export class OllamaProvider implements LLMProvider {
         headers: { 'Content-Type': 'application/json' },
         redirect: 'error',
         body: JSON.stringify({ model: this.model, messages: messages.map(encodeMessage), stream: false,
-          ...(this.maxOutputTokens && { options: { num_predict: this.maxOutputTokens, num_ctx: this.contextWindow } }), ...options }),
+          ...(this.maxOutputTokens && { options: { ...this.sampling, num_predict: this.maxOutputTokens, num_ctx: this.contextWindow } }), ...options }),
         signal: signal ?? null,
       });
       body = await response.text();
@@ -110,7 +119,9 @@ export class OllamaProvider implements LLMProvider {
       if (response.status === 404 && failure.success && /\bmodel\b.*\bnot found\b/i.test(failure.data.error)) {
         throw new LLMError('MODEL_NOT_FOUND', 'Configured Ollama model is unavailable');
       }
-      throw new LLMError('PROVIDER_ERROR', `Ollama request failed (HTTP ${response.status})`);
+      throw new LLMError('PROVIDER_ERROR', `Ollama request failed (HTTP ${response.status})`, {
+        status:response.status,retryAfterMs:retryAfter(response.headers.get('retry-after'))
+      });
     }
 
     const parsed = chatResponse.safeParse(data);

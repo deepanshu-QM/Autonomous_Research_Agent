@@ -1,0 +1,21 @@
+{
+  "name": "@research/worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@research/reliability": "workspace:*",
+    "zod": "^4.1.0",
+    "@research/security": "workspace:*",
+    "@research/database": "workspace:*",
+    "@research/agent-core": "workspace:*",
+    "@research/llm": "workspace:*",
+    "@research/tools": "workspace:*",
+    "@research/metrics": "workspace:*",
+    "@research/evaluation": "workspace:*",
+    "@research/queue": "workspace:*"
+  }
+}

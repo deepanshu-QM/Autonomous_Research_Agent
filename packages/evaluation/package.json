@@ -1,0 +1,23 @@
+{
+  "name": "@research/evaluation",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@research/reliability": "workspace:*",
+    "zod": "^4.1.0",
+    "ajv": "8.20.0",
+    "@research/agent-core": "workspace:*",
+    "@research/tools": "workspace:*",
+    "@research/llm": "workspace:*",
+    "@research/security": "workspace:*"
+  },
+  "exports": {
+    "types": "./src/index.ts",
+    "bun": "./src/index.ts",
+    "default": "./dist/index.js"
+  }
+}

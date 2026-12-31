@@ -12,7 +12,9 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@research/reliability": "workspace:*",
     "@research/tools": "workspace:*",
-    "zod": "^4.1.0"
+    "zod": "^4.1.0",
+    "@research/security": "workspace:*"
   }
 }

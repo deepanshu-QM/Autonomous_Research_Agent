@@ -75,3 +75,10 @@ it('bounds generation and preserves usage on a truncated structured answer', asy
   });
   expect(http.mock.calls[0]?.[1]?.body).toContain('"num_predict":32');
 });
+
+it('preserves rate-limit headers and stripped server errors for classification',async()=>{
+  http.mockResolvedValueOnce(new Response('private upstream data',{status:429,headers:{'retry-after':'2'}}));
+  await expect(provider.generate({messages})).rejects.toMatchObject({
+    code:'PROVIDER_ERROR',status:429,retryAfterMs:2000,message:'Ollama request failed (HTTP 429)'
+  });
+});

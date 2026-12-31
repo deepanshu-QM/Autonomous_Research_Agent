@@ -22,6 +22,8 @@ export interface ToolExecutionContext {
 export interface Tool<I extends z.ZodType, O extends z.ZodType> {
   readonly name: string;
   readonly description: string;
+  readonly enabled?: boolean;
+  readonly risk?: import('@research/security').RiskLevel;
   readonly retrySafe?: boolean;
   readonly externallyIdempotent?: boolean;
   readonly permissions: readonly string[];

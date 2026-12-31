@@ -12,6 +12,8 @@
     "default": "./dist/index.js"
   },
   "dependencies": {
-    "zod": "^4.1.0"
+    "@research/reliability": "workspace:*",
+    "zod": "^4.1.0",
+    "@research/security": "workspace:*"
   }
 }

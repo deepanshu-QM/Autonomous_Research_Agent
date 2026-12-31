@@ -1,3 +1,5 @@
+import {hasSecret,audit} from '@research/security';
+import { guarded } from '@research/reliability';
 import { LLMError } from './errors.ts';
 import type { z } from 'zod';
 import { parseStructured, toJsonSchema, recordUsage } from './structured.ts';
@@ -110,8 +112,10 @@ export class LLMGateway {
     });
     try {
       signal.throwIfAborted();
-      const result = await Promise.race([run(signal, checkDeadline), aborted]);
+      if(hasSecret(request.messages)){await audit({kind:'sensitive',reason:'prompt',decision:'deny'});throw Error('Sensitive prompt')}
+      const result = await Promise.race([guarded('inference',signal,s=>run(s,checkDeadline)), aborted]);
       checkDeadline();
+      if(hasSecret(result)){await audit({kind:'sensitive',reason:'output',decision:'deny'});throw Error('Sensitive response')}
       return result;
     } catch (cause) {
       if (!signal.aborted) throw cause;

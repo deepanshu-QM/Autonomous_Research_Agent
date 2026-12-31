@@ -1,3 +1,5 @@
+import { ApprovalPending,audit } from '@research/security';
+import { guarded, classify } from '@research/reliability';
 import { failure } from './errors.ts';
 import type { ToolRegistry } from './registry.ts';
 import type { ToolCall, ToolExecutionContext, ToolResult } from './types.ts';
@@ -16,14 +18,22 @@ export class ToolDispatcher {
 
   async execute(call: ToolCall, context: ToolExecutionContext): Promise<ToolResult> {
     const start = performance.now();
-    const result = await this.dispatch(call, context, start);
+    const result = await guarded('tool',context.signal,s=>this.dispatch(call,{...context,signal:s},start),
+      {toolId:crypto.randomUUID()}).catch((error:unknown)=>{
+       if(error instanceof ApprovalPending)throw error;
+       const category=classify(error).category;
+       return failure(category==='backpressure'||category==='shutdown'||category==='open'?'BACKPRESSURE':category==='rate_limit'?'RATE_LIMIT':category==='timeout'?'TIMEOUT':context.signal.aborted?'CANCELLED':'EXECUTION_FAILED');
+      });
     return { ...result, tool: call.name, durationMs: performance.now() - start };
   }
 
   private async dispatch(call: ToolCall, context: ToolExecutionContext, start: number) {
     if (context.signal.aborted) return failure('CANCELLED');
     const tool = this.registry.get(call.name);
-    if (!tool) return failure('UNKNOWN_TOOL');
+    if (!tool) {
+      await audit({kind:'denied',reason:'unknown_tool',decision:'deny'});
+      return failure('UNKNOWN_TOOL');
+    }
 
     const deadline = new AbortController();
     const reason = Symbol('timeout');
@@ -40,7 +50,8 @@ export class ToolDispatcher {
       const result = await Promise.race([pending, aborted]);
       if (performance.now() - start >= this.timeoutMs) deadline.abort(reason);
       return signal.aborted ? stopped() : result;
-    } catch {
+    } catch (error) {
+      if(error instanceof ApprovalPending)throw error;
       return signal.aborted ? stopped() : failure('EXECUTION_FAILED');
     } finally {
       clearTimeout(timer);

@@ -7,7 +7,7 @@ const outputSchema = z.strictObject({ iso: z.iso.datetime() });
 export const currentDateTime: Tool<typeof inputSchema, typeof outputSchema> = {
   name: 'current_datetime',
   description: 'Get the current UTC date and time in ISO 8601 format. Takes no arguments.',
-  retrySafe: true,
+  risk: 'read', retrySafe: true,
   permissions: ['clock:read'],
   inputSchema,
   outputSchema,

@@ -13,10 +13,13 @@
     "default": "./dist/index.js"
   },
   "dependencies": {
+    "@research/reliability": "workspace:*",
+    "@research/evaluation": "workspace:*",
     "@research/agent-core": "workspace:*",
     "drizzle-orm": "^0.45.1",
     "postgres": "^3.4.7",
-    "zod": "^4.1.0"
+    "zod": "^4.1.0",
+    "@research/security": "workspace:*"
   },
   "devDependencies": {
     "@research/llm": "workspace:*",

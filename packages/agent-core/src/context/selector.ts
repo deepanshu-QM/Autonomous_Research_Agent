@@ -4,7 +4,10 @@ const priority = { mandatory: 4, high: 3, medium: 2, low: 1 };
 export class ContextSelector {
   select(request: ContextRequest, config: ContextConfig, fits: (items: ContextItem[]) => boolean): ContextSelectionResult {
     const { items, taskId, requiredDependencies } = request;
-    if (config.strategy === 'full') return { selected: items, omitted: [] };
+    if (config.strategy === 'full') {
+      const selected = fits(items) ? items : items.filter(i=>i.source !== 'memory');
+      return { selected, omitted: items.filter(i=>!selected.includes(i)).map(i=>i.id) };
+    }
     const keep = new Set(items.filter(i => i.priority === 'mandatory'));
     const ranked = items.filter(i => !keep.has(i)).reverse();
     const score = (i: ContextItem) => priority[i.priority] * 100 +

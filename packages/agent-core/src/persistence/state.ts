@@ -13,7 +13,7 @@ const result = z.discriminatedUnion('success', [
   observation.extend({ success: z.literal(true), output: z.json() }),
   observation.extend({ success: z.literal(false), error: z.object({
     code: z.enum(['UNKNOWN_TOOL', 'INVALID_ARGUMENTS', 'PERMISSION_DENIED', 'EXECUTION_FAILED',
-      'TIMEOUT', 'CANCELLED', 'INVALID_OUTPUT']), message: z.string(),
+      'TIMEOUT', 'CANCELLED', 'INVALID_OUTPUT','BACKPRESSURE','RATE_LIMIT']), message: z.string(),
   }) }),
 ]);
 const operation = z.object({
@@ -29,8 +29,9 @@ export const Attempt = z.object({
 export type Attempt = z.infer<typeof Attempt>;
 const metrics = ObjectiveResultSchema.shape.metrics.shape;
 export const Snapshot = z.strictObject({
+  memoryBinding: z.string().optional(),
   summaries: z.array(ContextSummarySchema).default([]), contextMetrics: z.array(ContextMetricsSchema).default([]),
-  format: z.literal(1), run: ObjectiveRunSchema, limits: OrchestratorConfigSchema,
+  securityBinding:z.string().optional(), format: z.literal(1), run: ObjectiveRunSchema, limits: OrchestratorConfigSchema,
   deadline: z.number().int(), attempts: z.array(Attempt),
   messages: z.array(z.object({ attempt: z.string(), message: z.json() })),
   stats: z.object({ planningMs: z.number(), executionMs: z.number(), evaluationMs: z.number(),

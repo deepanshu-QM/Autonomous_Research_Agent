@@ -1,3 +1,6 @@
+import { jobs } from './queue-schema.ts';
+import { databaseCall } from './reliable.ts';
+import { checkCurrentDeadline } from '@research/reliability';
 import { and, desc, eq, gt, inArray, lte, or, sql } from 'drizzle-orm';
 import { leaseMs, stale, type Claim, type RunRepository, type RunStatus, type Snapshot } from '@research/agent-core';
 import { summaries, runs, tasks, plans, dependencies, attempts, messages, operations, events, checkpoints } from './schema.ts';
@@ -52,45 +55,62 @@ async function project(tx: Transaction, data: Snapshot) {
 }
 
 export class PostgresRepository implements RunRepository {
-  constructor(private db: Database) {}
+  constructor(private db: Pick<Database,'select'|'update'|'transaction'>,private queued=false) {}
 
   async create(data: Snapshot) {
-    const { id, objective } = data.run;
-    await this.db.transaction(async tx => {
-      await tx.insert(runs).values({ id, objective, status: 'pending', head: data });
-      await tx.insert(checkpoints).values({ runId: id, seq: 0, payload: data });
+    return databaseCall('write',async()=>{
+      const { id, objective } = data.run;
+      await this.db.transaction(async tx => {
+        await tx.insert(runs).values({ id, objective, status: 'pending', head: data });
+        await tx.insert(checkpoints).values({ runId: id, seq: 0, payload: data });
+        checkCurrentDeadline();
+      });
     });
   }
-  async list() { return this.db.select(header).from(runs).orderBy(desc(runs.updated)); }
+  async list() {
+    return databaseCall('read',async()=>{
+      return this.db.select(header).from(runs).orderBy(desc(runs.updated));
+    });
+  }
   async read(id: string) {
-    const [row] = await this.db.select({ ...header, head: runs.head }).from(runs).where(eq(runs.id, id));
-    if (!row) throw new Error('Unknown objective');
-    return row;
+    return databaseCall('read',async()=>{
+      const [row] = await this.db.select({ ...header, head: runs.head }).from(runs).where(eq(runs.id, id));
+      if (!row) throw new Error('Unknown objective');
+      return row;
+    });
   }
   async checkpoints(id: string) {
-    return this.db.select({ seq: checkpoints.seq, payload: checkpoints.payload }).from(checkpoints)
-      .where(eq(checkpoints.runId, id)).orderBy(desc(checkpoints.seq));
+    return databaseCall('read',async()=>{
+      return this.db.select({ seq: checkpoints.seq, payload: checkpoints.payload }).from(checkpoints)
+        .where(eq(checkpoints.runId, id)).orderBy(desc(checkpoints.seq));
+    });
   }
   async claim(id: string, owner: string) {
-    const [row] = await this.db.update(runs).set({ owner, lease: expiry, status: 'running', updated: now })
-      .where(and(eq(runs.id, id), or(inArray(runs.status, ['pending', 'interrupted']),
-        and(eq(runs.status, 'running'), lte(runs.lease, now))))).returning();
-    if (!row) throw stale();
-    return row;
+    return databaseCall('write',async()=>{
+      if(!this.queued && (await this.db.select({id:jobs.id}).from(jobs).where(eq(jobs.id,id))).length)throw stale();
+      const [row] = await this.db.update(runs).set({ owner, lease: expiry, status: 'running', updated: now })
+        .where(and(eq(runs.id, id), or(inArray(runs.status, ['pending', 'interrupted']),
+          and(eq(runs.status, 'running'), lte(runs.lease, now))))).returning();
+      if (!row) throw stale();
+      return row;
+    });
   }
   async renew(id: string, owner: string) {
     const rows = await this.db.update(runs).set({ lease: expiry }).where(held(id, owner)).returning({ id: runs.id });
     return rows.length === 1;
   }
   async save(c: Claim, data: Snapshot, status: RunStatus, checkpoint: boolean) {
-    await this.db.transaction(async tx => {
-      const version = c.version + 1;
-      const [row] = await tx.update(runs).set({ head: data, version, updated: now, status,
-        ...(status === 'running' ? { lease: expiry } : { owner: null, lease: null }) })
-        .where(locked(c)).returning({ id: runs.id });
-      if (!row || data.run.id !== row.id) throw stale();
-      await project(tx, data);
-      if (checkpoint) await tx.insert(checkpoints).values({ runId: c.id, seq: version, payload: data });
+    return databaseCall('write',async()=>{
+      await this.db.transaction(async tx => {
+        const version = c.version + 1;
+        const [row] = await tx.update(runs).set({ head: data, version, updated: now, status,
+          ...(status === 'running' ? { lease: expiry } : { owner: null, lease: null }) })
+          .where(locked(c)).returning({ id: runs.id });
+        if (!row || data.run.id !== row.id) throw stale();
+        await project(tx, data);
+        if (checkpoint) await tx.insert(checkpoints).values({ runId: c.id, seq: version, payload: data });
+        checkCurrentDeadline();
+      });
     });
   }
   async release(c: Claim, status: 'interrupted' | 'recovery_required' | 'cancelled') {

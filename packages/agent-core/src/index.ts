@@ -9,3 +9,4 @@ export * from './persistence/repository.ts';
 export * from './persistence/memory.ts';
 export * from './persistence/checkpoints.ts';
 export * from './context/index.ts';
+export * from './memory/index.ts';

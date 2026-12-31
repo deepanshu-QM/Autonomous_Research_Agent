@@ -1,3 +1,4 @@
+import { classify,Reliability, reliabilityConfig } from '@research/reliability';
 import { contextConfig, AgentOrchestrator } from '@research/agent-core';
 import { LLMGateway, OllamaProvider, loadConfig } from '@research/llm';
 import { ToolDispatcher, ToolRegistry, calculator, currentDateTime, textAnalyzer } from '@research/tools';
@@ -24,16 +25,22 @@ const agent = new AgentOrchestrator({
   permissions: new Set(['calculator:execute', 'text:analyze', 'clock:read']),
   config: demo === 'budget' ? { maxLLMCalls: 4 } : demo === 'partial'
     ? { attemptsPerTask: 1, maxRevisions: 0 } : demo === 'replan' ? { attemptsPerTask: 1 } : {},
-  onEvent: e => console.log(JSON.stringify(e)),
+  onEvent: ({type,taskId,elapsedMs}) => console.log(JSON.stringify({type,taskId,elapsedMs})),
 });
+const reliability=new Reliability(reliabilityConfig(process.env));
 const controller = new AbortController();
 const cancel = () => controller.abort();
 process.once('SIGINT', cancel);
 try {
-  const result = await agent.run(objective, controller.signal);
+  const result = await reliability.run(signal=>agent.run(objective,signal),controller.signal);
   console.log(JSON.stringify({ model: config?.model ?? 'scripted', status: result.status,
     reason: result.terminationReason, answer: result.answer, metrics: result.metrics }, null, 2));
   if (result.status !== 'completed') process.exitCode = result.status === 'cancelled' ? 130 : 1;
+}catch(error){
+  const category=classify(error).category;
+  console.error({category});
+  process.exitCode=category==='cancelled'?130:1;
 } finally {
   process.off('SIGINT', cancel);
+  await reliability.shutdown();
 }

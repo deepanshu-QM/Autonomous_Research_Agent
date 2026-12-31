@@ -17,7 +17,7 @@ export const ContextConfigSchema = z.strictObject({
   summary: z.enum(['off', 'extract', 'model']).default('off'),
 });
 export const ContextSourceSchema = z.enum(['instructions', 'objective', 'task', 'dependency', 'history',
-  'observation', 'summary', 'plan', 'budget', 'evidence']);
+  'memory', 'observation', 'summary', 'plan', 'budget', 'evidence']);
 export const ContextPrioritySchema = z.enum(['mandatory', 'high', 'medium', 'low']);
 const common = { content: z.string() };
 const message: z.ZodType<ToolMessage> = z.union([

@@ -7,10 +7,15 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@research/reliability": "workspace:*",
+    "@research/evaluation": "workspace:*",
     "@research/database": "workspace:*",
     "@research/llm": "workspace:*",
     "@research/tools": "workspace:*",
     "@research/metrics": "workspace:*",
-    "@research/agent-core": "workspace:*"
+    "@research/agent-core": "workspace:*",
+    "zod": "^4.1.0",
+    "@research/security": "workspace:*",
+    "@research/queue": "workspace:*"
   }
 }

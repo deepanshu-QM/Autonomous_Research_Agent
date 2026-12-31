@@ -7,10 +7,12 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@research/reliability": "workspace:*",
     "zod": "^4.1.0",
     "@research/llm": "workspace:*",
     "@research/tools": "workspace:*",
-    "@research/metrics": "workspace:*"
+    "@research/metrics": "workspace:*",
+    "@research/security": "workspace:*"
   },
   "exports": {
     "types": "./src/index.ts",

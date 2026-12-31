@@ -1,10 +1,10 @@
+import {hasSecret} from '@research/security';
 import { invalid } from './errors.ts';
 import type { ContextItem, ContextRequest } from './types.ts';
 
 // Only curated model-facing data is allowed. Reject common credentials even inside nested JSON strings.
-const secret = /(?:["']?(?:password|api[_-]?key|access[_-]?token|authorization|client_secret|postgres_password|lease_owner)["']?\s*[:=]\s*[^\s,}]+|bearer\s+[\w.-]+|:\/\/[^\s/:]+:[^\s@]+@|-----BEGIN [^-]*PRIVATE KEY-----)/i;
 export function assertPublic(data: unknown) {
-  if (secret.test(JSON.stringify(data).replaceAll('\\', ''))) invalid('Sensitive context rejected');
+  if (hasSecret(data)) invalid('Sensitive context rejected');
 }
 
 export class ContextValidator {

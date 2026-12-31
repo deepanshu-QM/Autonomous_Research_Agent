@@ -1,0 +1,27 @@
+{
+  "name": "@research/queue",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit"
+  },
+  "exports": {
+    "types": "./src/index.ts",
+    "bun": "./src/index.ts",
+    "default": "./dist/index.js"
+  },
+  "dependencies": {
+    "@research/reliability": "workspace:*",
+    "zod": "^4.1.0",
+    "@research/security": "workspace:*",
+    "@research/database": "workspace:*",
+    "@research/agent-core": "workspace:*",
+    "@research/llm": "workspace:*",
+    "@research/tools": "workspace:*",
+    "@research/metrics": "workspace:*",
+    "bullmq": "5.81.6",
+    "ioredis": "5.11.1",
+    "drizzle-orm": "^0.45.1"
+  }
+}

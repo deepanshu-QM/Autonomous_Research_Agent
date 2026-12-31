@@ -1,3 +1,4 @@
+import {withSecurity,PolicyEngine,ApprovalManager,MemoryApprovals,ApprovalPending} from '@research/security';
 import { describe, expect, it } from 'vitest';
 import { AgentOrchestrator, CheckpointManager, MemoryRepository, Snapshot,
   type Claim, type RunStatus } from '../src/index.ts';
@@ -131,4 +132,21 @@ describe('durable execution', () => {
     expect((await resume(id)).terminationReason).toBe('deadline_exceeded');
     expect((await repo.read(id)).status).toBe('budget_exhausted');
   });
+});
+
+it('binds recovery to policy and principal, and cancellation prevents resumed execution',async()=>{
+ const {manager,resume,keys}=fixture();
+ const approvals=new ApprovalManager(new MemoryApprovals());
+ const session={context:{principal:{id:'dev',workspace:'test',roles:[]},resource:{owner:'dev',workspace:'test',target:'demo'},
+   runId:crypto.randomUUID() as string,capabilities:['calculator:execute'],remaining:3},
+   approvals,policy:new PolicyEngine({version:1,rules:[{tool:'calculator',effect:'require_approval'}]}),audit:async()=>{}};
+ const id=await withSecurity(session,()=>manager.create('Sum'));
+ session.context.runId=id;
+ await expect(withSecurity(session,()=>resume(id))).rejects.toBeInstanceOf(ApprovalPending);
+ expect(keys).toEqual([]);
+ await expect(resume(id)).rejects.toThrow('Security binding');
+ await expect(withSecurity({...session,policy:new PolicyEngine({version:2,rules:[]})},()=>resume(id))).rejects.toThrow('Security binding');
+ await withSecurity(session,()=>manager.cancel(id));
+ await expect(withSecurity(session,()=>resume(id))).rejects.toThrow();
+ expect(keys).toEqual([]);
 });

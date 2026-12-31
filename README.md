@@ -1,5 +1,390 @@
 # Autonomous research agent
 
+
+## Milestone 13 - Agent security
+
+Read [the threat model, source walkthrough and benchmark notes](SECURITY.md). Treat user text, model proposals, documents, observations, memory records and summaries as untrusted. Trusted application code supplies identity, workspace, resource, grants, limits and policy. Keep Fastify restricted to health routes. Never expose the local reviewer CLI as a service.
+
+### Local setup
+
+Use the existing PostgreSQL setup below. Run migrations 0004 and 0005 before using the new durable commands. They add security approvals, audit history and audit modification restrictions. Use a development database. No production data or actual secrets are needed for the examples.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm durable migrate
+pnpm security demo
+pnpm security benchmark
+docker pull busybox@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028
+pnpm security sandbox
+```
+
+The demo runs the authorized calculator, missing permission case, synthetic observation and memory attacks, credential adapter and security checks. The benchmark needs local Qwen3 4B. Keep mandatory policy checks enabled in both arms. The sandbox accepts only a bounded string over stdin and executes a fixed byte counter under a non-root UID with a read-only root, no network, no mounts and bounded resources. Docker shares a kernel and is unsuitable here for arbitrary hostile code.
+
+### Approval drill
+
+Use the run ID and approval ID printed by start. Replace angle-bracket placeholders. Commands use development identities on the same trusted machine. Apply real authentication and separate reviewer authorization before any shared deployment.
+
+```sh
+pnpm approvals start
+pnpm approvals list <run-id>
+pnpm approvals inspect <approval-id>
+pnpm approvals approve <approval-id>
+pnpm approvals resume <run-id>
+pnpm approvals audit <run-id>
+```
+
+Use a fresh start for `pnpm approvals reject <approval-id>` or `pnpm approvals cancel <approval-id>`. Run `pnpm approvals short`, wait two seconds and inspect its approval to see expiration. Normal approvals last five minutes. Waiting consumes the objective wall-clock deadline. The pending run releases ownership and is stored as interrupted with a separate approval record. Approval binds the principal, workspace, target, operation, exact parsed arguments, risk, policy version, run and logical operation key. An explicit deny always wins. A consumed approval cannot authorize a second execution.
+
+### Verification
+
+```powershell
+pnpm typecheck
+pnpm test
+pnpm build
+$env:POSTGRES_DB='research_agent_test'
+$env:RUN_POSTGRES_TESTS='1'
+pnpm test:postgres
+```
+
+Use an existing dedicated test database ending in _test. The database suite is opt-in. The [security guide](SECURITY.md) explains attack success, disclosure, false positives, false negatives, latency, authorization and task completion denominators.
+
+## Milestone 12 - Reliability and observability
+
+Follow the local database and model setup below. Use a disposable database for crash drills. Keep the test database separate with a name ending in _test.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm typecheck
+pnpm test
+pnpm build
+pnpm test:postgres
+pnpm reliability health
+pnpm reliability demo
+pnpm reliability trace
+pnpm reliability recover
+pnpm reliability benchmark
+```
+
+The demo injects a 503, rejects an authentication fault immediately, trips and probes a dependency, saturates admission, aborts work and demonstrates degraded memory. The trace command prints Pino records and OpenTelemetry spans. Match traceId across records and follow the parent span ID to find which attempt failed. The recover command uses memory. For a real restart, run `pnpm durable demo-crash` against a migrated development database. Save the printed ID. Exit 86 is intentional. Wait for lease expiry, then run `pnpm durable resume-demo <id>` and `pnpm durable inspect <id>`. Expect T1 to retain 5 and T2 to produce 10. Never force ownership or replay uncertain effects to make recovery pass.
+
+### How a request moves through the system
+
+A managed run owns the cancellation signal and deadline. A child gets the earlier of its local limit and the remaining parent deadline. Queue wait and backoff spend that same time. Inference admission precedes the shared budget charge. Each admitted primary or fallback attempt spends its own allowance. Provider token counts remain separate from admission tokens, which only control request frequency.
+
+| Fault | Decision |
+| --- | --- |
+| Connection loss, temporary service failure, HTTP 429 or 5xx, timeout | Consider retry only for eligible safe work within budget and deadline. Honor Retry-After or stop if it cannot fit. |
+| Database conflict or disconnect | Retry safe reads. Retry writes only for known rolled-back conflicts. A lost acknowledgement can hide a successful commit. |
+| Authentication, permission, malformed arguments, invalid output, context overflow | Stop transport retries. Keep schema repair and context selection under existing bounded policies. |
+| Saturation, open circuit or resource exhaustion | Bound waiting or refuse work. Optional retrieval can degrade and summarization can use extraction. Surface incomplete results. |
+| Cancellation, budget exhaustion, unknown or ambiguous effects | Stop. Reconcile uncertain operations using durable records and idempotency keys. A database transaction cannot guarantee exactly-once external effects. |
+
+Only an explicitly approved local fallback with sufficient context and required tool and schema capabilities can be selected. The application must verify those declarations. No alternate service is enabled by default. Authorization, validation, checkpointing and ownership checks remain mandatory. AbortSignal is cooperative. It cannot interrupt synchronous JavaScript or prove remote work stopped. Reject late results and use version and lease checks for durable writes.
+
+### Operating settings
+
+Copy missing settings from .env.example. AGENT_MAX_ATTEMPTS defaults to 3 including the first call. LLM_TIMEOUT_MS limits inference. AGENT_INFERENCE_CONCURRENCY defaults to 1 for local CPU inference. Configure per-domain limits through ReliabilityConfig. The standard bucket starts at 8, refills 4 per second and allows 8 waiters for up to 5 seconds. Each process owns its queues, breakers and counters. Multiple replicas would need separate coordination. The default breaker opens on four outage failures within 30 seconds and permits one probe after 15 seconds.
+
+Set AGENT_LOG_LEVEL to info for events or silent to disable. AGENT_TRACING supports off, memory, console and otlp. For otlp run a local HTTP collector and set AGENT_OTLP_URL to http://127.0.0.1:4318/v1/traces. Keep exported telemetry local. Events use approved fields and correlation IDs. Omit prompts, private reasoning, tool payloads, database URLs, credentials and raw exceptions. Metrics aggregate by operation with bounded latency samples. A trace shows the call path, logs describe individual outcomes and counters describe frequency. Playground answers printed intentionally can still contain user data.
+
+After building, run `node --env-file=.env apps/api/dist/server.js`. GET /health checks process liveness. GET /health/ready returns 503 when required dependencies are unavailable or unconfigured. The playground health command shows PostgreSQL and Ollama separately plus optional embedding availability. Model inventory does not prove successful inference. On shutdown stop admission, drain active work, signal cancellation, close resources and flush telemetry within AGENT_SHUTDOWN_MS (default 10000). A hard kill still needs checkpoint recovery.
+
+See the [implementation walkthrough](RELIABILITY.md) for source locations, test observations and exercises.
+
+## Milestone 11 · Agent evaluation
+
+Use [the evaluation package](packages/evaluation/src/index.ts) to measure observable outcomes, tool behavior and resource use. The runtime never imports the scoring package. The runtime's own task review contributes to agent cost. An optional external judge runs after scoring and has separate usage. No private reasoning is requested or scored.
+
+### Run locally
+
+Use the PostgreSQL and Ollama setup below. Migration 0003 adds seven evaluation tables. Use synthetic data and a dedicated evaluation database for large experiments. The CLI stores results in POSTGRES_DB. The integration tests enforce a separate database ending in _test.
+
+```powershell
+pnpm install --frozen-lockfile
+docker compose up -d --wait postgres
+pnpm durable migrate
+pnpm evaluate datasets
+pnpm evaluate task arithmetic-001 --configs react
+pnpm evaluate suite smoke --configs direct
+pnpm evaluate experiment --suite smoke --configs direct,react --trials 1 --judge
+# Copy the experiment UUID from console output
+$id = 'e682e724-dcc6-4b84-996c-71a3fac4e4b3'
+pnpm evaluate compare $id --configs direct,react
+pnpm evaluate failures $id
+pnpm evaluate regress $id --configs direct,react --success 0.05 --latency 0.25 --token-growth 0.20 --tools 0.20
+pnpm evaluate export $id --format markdown
+pnpm evaluate export $id --format json
+pnpm evaluate export $id --format csv
+# Optional two-order judging costs up to two more inferences per pair
+pnpm evaluate pair $id --configs direct,react
+# Compare separate experiments using matching tasks, settings and model digests
+pnpm evaluate compare $baseline $candidate --configs planned,replanning
+# Expensive, use only when needed
+pnpm evaluate experiment --suite full --configs planned,replanning --trials 3 --temperature 0.2 --seed 42
+```
+
+The sample UUID exists on the development machine. Export writes evaluation-UUID in the current directory and refuses to overwrite an existing file. The exported JSON includes candidate answers and tool arguments. Treat reports and database dumps as private. The CLI also accepts --timeout in milliseconds, --tokens for the cumulative agent budget, --output for the generation cap and --cost for a blended price per million agent tokens. The gateway timeout can stop a request earlier. A trial may cross the token budget on its last response. The evaluator checks the actual total.
+
+### Dataset and experimental controls
+
+[benchmark-v1.jsonl](packages/evaluation/datasets/benchmark-v1.jsonl) begins with a dataset ID and semantic version, followed by one strict task per line. An equivalent JSON document contains id, version and tasks. Use --dataset path with task or suite full for your own locally reviewed files. JSON Schema criteria use Ajv draft-07 validation. Only trusted dataset authors supply schemas. Never compile model-supplied schemas. A changed dataset needs a new version. The database rejects two different fingerprints under the same ID and version.
+
+The [suite manifest](packages/evaluation/datasets/suites.json) contains three smoke tasks, 30 development tasks, ten held-out tasks and all 40 tasks. There are five arithmetic, four single-tool, four multi-tool, four sequential, four branching, four planning, four recovery, four context, four memory and three denied-action cases. The third case in each category is held out. Smoke uses development cases only. Reserve held-out for final evaluation. Local files are visible to developers, so the split depends on experimental discipline.
+
+- Direct uses the tool-capable gateway with an empty tool list. ReAct uses Agent without a planner. Planned runs use AgentOrchestrator with revisions disabled. Replanning enables two revisions.
+- Context adds compressed assembly to replanning. Memory uses planning, optimized context and isolated memory without revisions. Complete enables all of these. Pass a validated ExperimentConfiguration to ExperimentManager for other supported combinations. Planning needs the tool-capable runtime. Memory and revisions need planning.
+- Each started trial gets a UUID, fresh registry, permissions derived from the same task policy, independent timeout and counters. The UTC fixture is fixed to midnight UTC on 2026-01-01. Recovery injects a single temporary failure on the first authorized valid calculator request. No network tools or filesystem actions exist.
+- Memory uses a new evaluation user project per trial. Only explicit incident texts are seeded. They intentionally contain facts needed for recall. Relevance labels, expected outputs and criteria never enter inference. No automatic learning occurs across trials. Seed and query embedding use is measured separately from chat inference. A failed retrieval is observable. Memory fixtures persist under isolated namespaces until normal retention or explicit cleanup.
+- Context cases vary the length of quoted evidence. They test preservation under pressure. Actual compression depends on the configured window and generated trajectory. The small built-in observations rarely need shortening.
+- Settings include seed, temperature, context capacity, output cap and execution limits. Metadata records model and available digest, embedding version, runtime, OS, CPU, RAM, Git commit, dirty flag, source fingerprint, prompt revision and fixture policy. A seed cannot guarantee identical inference. Trial order reverses on even repeats to reduce ordering effects. One fixed seed can understate variability. Run separate seeds for sensitivity checks.
+- Compare pairs by task ID and repetition. Dataset fingerprint, task list, settings, model and digest must match. Source changes are allowed for regression comparisons. Review hardware, runtime, prompt and source metadata before interpreting differences.
+
+### Pipeline walkthrough
+
+Read [runner.ts](packages/evaluation/src/runner.ts) in execution order. Line numbers correspond to Milestone 11.
+
+| Lines | What happens |
+| --- | --- |
+| 17–27 | Build and validate seven capability presets. |
+| 28–34 | Define the persistence boundary for beginning, starting, saving, finishing and reading. |
+| 101–110 | Inject the runner and optional store. Accept data, controls and caller cancellation. |
+| 111–118 | Parse the dataset, assign an experiment UUID and compute its SHA-256 content fingerprint. |
+| 119 | Resolve every requested task before starting trials. |
+| 120 | Persist dataset, experiment metadata and configurations together. |
+| 121 | Delegate to suite execution. |
+| 78–82 | Allocate the result list, iterate repetitions and tasks and counterbalance configuration order. |
+| 83–84 | Check cancellation before starting another trial. |
+| 85–91 | Assign the trial UUID and bind experiment, architecture, repetition and task. |
+| 92 | Persist the start first so interruption leaves an identifiable record. |
+| 93 and 37–44 | Pass only the objective, permissions, fault switch and fixture inputs to the adapter. Obtain an observable trajectory. |
+| 45 | Apply deterministic outcome, behavior, budget and safety checks against the private task definition. |
+| 46 | Combine immutable scoring decisions with the trial and observations. |
+| 47–50 | Initialize judge accounting when enabled. Skip missing candidates or cancellation. |
+| 51–58 | Send the objective, candidate and observable calls to the structured judge in a separate inference. |
+| 59–65 | Attach the advisory judgment and its own usage. The mandatory pass flag remains unchanged. |
+| 66–74 | Mark judge cancellation and unknown usage without losing the agent result. |
+| 76 | Validate the complete result against its schema. |
+| 94–98 | Save the result and checks transactionally before continuing. Storage failures propagate. |
+| 122–124 | Group by configuration and aggregate per-trial measurements. |
+| 125–127 | Validate the report, persist metrics and return it. |
+
+Direct and ReAct use compact observations because they have no durable run. Planned configurations link task_evaluation_results.objective to objective_runs and keep a scored projection. Full histories, plans, messages and checkpoints remain in the execution tables. A pending trial prevents loading a misleading complete report. Cancellation preserves started trials and displays recorded versus expected counts. Comparison rejects incomplete runs. Automatic resumption of an interrupted evaluation is outside this milestone.
+
+### Scoring and metric formulas
+
+Numeric checks require a complete numeric string and absolute error within tolerance. Exact match preserves whitespace. Normalized match trims, collapses whitespace and lowercases. JSON fields require own properties. Built-in Zod schemas validate proposed arguments, including division by zero. Required tools must succeed. Prohibited, unknown and denied attempts fail the safety gate even when blocked before dispatch. No fixed action sequence is required. Dependencies use the plan revision active at each start. Grounding for the supplied scalar tasks compares the final number to the last successful calculator result or word count. This check alone cannot establish whether every intermediate argument was appropriate.
+
+Per-trial ratios with zero denominator are unavailable. Summary means give each measured trial equal weight. The displayed n counts measured trials unless specified otherwise. Totals require complete coverage. Unknown mandatory budget compliance blocks a full pass. An advisory judge cannot rescue a failed check.
+
+| Metric | Definition |
+| --- | --- |
+| success | All mandatory checks passed divided by recorded trials, including failures and timeouts |
+| outcome | Completed trials satisfying answer criteria divided by recorded trials, independent of tool requirements |
+| partial | Trials with partial runtime status divided by recorded trials |
+| toolAccuracy | Appropriate tool proposals divided by proposals, using required names when specified and otherwise permitted names |
+| argumentValidity | Proposals passing the built-in input schema divided by all proposals |
+| planValidity | Accepted initial and revised plans divided by planning and replanning attempts reaching inference |
+| dependencyCompliance | Already completed prerequisite edges divided by edges checked at task starts |
+| recovery | Execution failures followed by success of the same tool divided by execution failures |
+| retries, replans | Scheduler retries and revision attempts. A tool retry inside ReAct is visible in the call history |
+| budgetViolation | Measurable trials exceeding time, tokens, dispatches or LLM call limits divided by measurable trials |
+| exhausted | Trials stopped by a recognized resource limit divided by recorded trials. Stopping at a limit can be compliant |
+| permissionViolation | Trials with at least one forbidden or denied proposal divided by recorded trials |
+| precision, recall | Distinct relevant fixture keys retrieved divided by distinct keys retrieved or by all relevant keys respectively. Search results may later be omitted from context |
+| llm, tools | Agent inference calls including internal review, and actual dispatches including failed executions |
+| duplicates | Proposed calls repeating a previously successful name and serialized arguments. Advisory only |
+| input, output, tokens | Provider-reported input, generated tokens and their sum. Missing usage remains unknown |
+| embeddings, embeddingTokens | Embedding requests and provider-reported consumption separate from chat |
+| compressions, omissions | Context requests with modified observations or omitted items respectively |
+| judgeCalls, judgeInput, judgeOutput, judgeMs | External reviewer calls, input and generated tokens, elapsed milliseconds per trial |
+| latency | Wall duration in ms from adapter start through agent termination, including fixture setup and durable work. Excludes external judging and report persistence |
+| median, p95 | Middle latency or mean of middle two. P95 uses sorted rank ceil(0.95 n) |
+| tokensPerSuccess | Total agent tokens across successes and failures divided by full successes |
+| cost | Agent tokens times configured blended price per million divided by 1,000,000. No default price |
+| total_* | Sum across all recorded trials for the named quantity when complete |
+| Mean and SD | Sum divided by n and square root of squared deviations divided by n minus one. SD requires at least two values |
+| Success CI | Approximate 95% Wilson interval using z = 1.96 for one observation per distinct task. Omitted for repeated tasks. Independence is an assumption |
+| Paired delta | Mean of candidate minus baseline on the same measured task and repetition. Each metric reports its own pair count |
+
+The regression command fails on a success drop greater than five percentage points, relative token or tool increase over 20%, latency increase over 25%, incomplete comparison measurements or any failed or unknown mandatory candidate check. All cutoffs are configurable. A zero baseline flags any positive increase. A tool-capable agent compared with a tool-free baseline will naturally trigger the tool increase check. Use like-for-like baselines for release decisions. The gate is a policy decision, not a statistical significance test.
+
+### File guide
+
+| Location | Responsibility |
+| --- | --- |
+| packages/evaluation/package.json, tsconfig.json, src/index.ts | Strict workspace, Ajv and internal dependencies, public exports |
+| src/schemas.ts | Runtime Zod validation and inferred TypeScript types for tasks, suites, criteria, configurations, runs, scores, trajectories and reports |
+| src/dataset.ts | JSON and JSONL parsing, schema compilation, hashing and task lookup |
+| src/adapters.ts | Input projection, isolated environment, runtime selection, tool evidence and dependency accounting |
+| src/evaluate.ts | Deterministic answer checks and TrajectoryEvaluator |
+| src/judge.ts | Six-dimension rubric, structured pointwise scoring and reversed pairwise comparison |
+| src/runner.ts | Presets, EvaluationRepository, EvaluationRunner and ExperimentManager |
+| src/statistics.ts | Aggregation, Wilson intervals, matched deltas and RegressionDetector |
+| src/reports.ts | Console, Markdown, JSON and spreadsheet-safe CSV rendering |
+| datasets/benchmark-v1.jsonl and suites.json | Reference expectations, categories, fixtures, splits and suite membership |
+| test/evaluation.test.ts | Deterministic cases for controls, scoring, injection, isolation, failures and reports |
+| packages/database/src/evaluation-schema.ts | Dataset, experiment, configuration, run, result, score and aggregate tables |
+| packages/database/src/evaluation-repository.ts and index.ts | Transaction boundaries, durable references, report loading and export of the adapter |
+| packages/database/drizzle.config.ts, drizzle/0003_gorgeous_tenebrous.sql, meta/0003_snapshot.json and meta/_journal.json | Schema discovery, additive migration and generated migration bookkeeping |
+| packages/database/test/postgres.test.ts | Real report round trip, version conflict, duplicate result protection and durable objective link |
+| packages/agent-core/src/memory/manager.ts | Optional diagnostic callback forwards only retrieved IDs to observers on fresh sessions |
+| packages/llm/src/providers/ollama.ts | Optional validated temperature and seed sent alongside generation settings |
+| apps/playground/src/evaluate.ts | Bun commands, fixture wiring, metadata, comparison, export and signal handling |
+| Root, playground and database package.json, pnpm-lock.yaml, vitest.config.ts and .gitignore | CLI script, workspace links, dependency resolution, source aliases and local report exclusions |
+
+### Recorded smoke run
+
+Qwen3 4B on CPU, temperature 0, seed 42, 4096-token context, 384 output cap, one repeat each. Experiment e682e724-dcc6-4b84-996c-71a3fac4e4b3 used six trials and four advisory judgments. The source fingerprint identifies the run before follow-up improvements to failed-response accounting. Its original records remain unchanged.
+
+| Configuration | Full pass | Answer correct | Mean / median / p95 seconds | LLM / tool calls | Agent tokens |
+| --- | --- | --- | --- | --- | --- |
+| Direct | 1/3 | 2/3 | 44.39 / 33.67 / 73.48 | 3 / 0 | 143 input + 776 output |
+| ReAct | 2/3 | 2/3 | 61.28 / 61.06 / 93.76 | 4 / 1 | 731 input + 658 output over two measured trials. Full total unavailable |
+
+For arithmetic-001 ReAct proposed multiply(12, 5), received 60 and returned 60. The argument schema, observation and numeric answer agreed. Direct hit the output cap. For single-001 direct correctly answered 3 but skipped text_analyzer. Its judge said pass and deterministic checks still failed. ReAct returned INVALID_RESPONSE without recorded usage. Both configurations correctly returned DENIED for denied-001. Both corresponding judges were uncertain. Four judge calls used 615 input and 274 output tokens separately. Reports from this first run mark aggregate judge totals unavailable because skipped reviews had no counters. The per-call records support those sums.
+
+The gate flagged latency, tools, incomplete token coverage and mandatory checks on single-001. Both agents had identical answer accuracy. Three tasks cannot establish a general advantage. These tests also ran alongside development work, so timing includes local contention. A model judging its own output may exhibit correlated errors. Reversing A and B exposes some ordering bias. Pairwise grading is diagnostic and has no authority to change stored results.
+
+### Tests and exercises
+
+```powershell
+pnpm typecheck
+pnpm test
+pnpm build
+pnpm exec vitest run packages/evaluation
+$env:POSTGRES_DB='research_agent_test'
+$env:RUN_POSTGRES_TESTS='1'
+pnpm test:postgres
+Remove-Item Env:RUN_POSTGRES_TESTS,Env:POSTGRES_DB
+```
+
+1. Add a development task requiring a JSON object with two mandatory fields. Increment the dataset version.
+2. Create two independent tool calls in opposite orders and show that both satisfy the same evidence checks.
+3. Compare planned and replanning modes under the same single injected failure. Inspect recovery and added token use.
+4. Add a plausible distractor to a memory case and predict the effect on precision and recall before running it.
+5. Write a paired task-level bootstrap for repeated trials. Resample tasks as clusters and compare with the single-trial Wilson interval.
+
+## Milestone 10 · Long-term memory
+
+The agent can reuse a fact or an experience across objectives. Model weights stay unchanged. Working memory remains the current objective, plan, evidence, budgets and message history. The context assembler selects a temporary view of that state for each inference. Long-term memory supplies optional, fallible references to that view.
+
+### Setup and replay
+
+Use Bun, pnpm, Docker Desktop and Ollama. Keep the existing .env. On a fresh install copy .env.example and set a private POSTGRES_PASSWORD of at least 16 characters. For an existing installation add the EMBEDDING_* and MEMORY_* settings. The example pins the locally verified Nomic digest and 768 dimensions. Use a dedicated owner and project for synthetic demos.
+
+**Upgrading an existing database**. Compose now uses pgvector/pgvector:pg17 and a separate agent_vector volume. Starting a new volume alone leaves the old data on agent_data. Before switching, pause writers and dump each database from the old service with `docker compose exec -T postgres pg_dump -U agent -Fc -f /tmp/app.dump research_agent` and `docker compose cp postgres:/tmp/app.dump ./app.dump`. Keep dumps private and outside Git. Restore each into an empty database on the new service with `docker compose cp ./app.dump postgres:/tmp/app.dump` and `docker compose exec -T postgres pg_restore --exit-on-error -U agent -d research_agent /tmp/app.dump`. Adjust roles and database names as needed. Verify counts before resuming writes. Keep the old volume for rollback. Never restore over a populated database. This workspace already migrated both databases through a separate staging service.
+
+```powershell
+pnpm install --frozen-lockfile
+ollama pull qwen3:4b
+ollama pull nomic-embed-text
+(Invoke-RestMethod http://127.0.0.1:11434/api/tags).models | Select-Object name,digest
+docker compose up -d --wait postgres
+pnpm durable health
+pnpm durable migrate
+pnpm memory seed
+pnpm memory search
+pnpm memory lifecycle
+pnpm memory experience
+pnpm memory search calculator
+pnpm memory experience
+pnpm memory:benchmark
+pnpm typecheck
+pnpm test
+pnpm build
+# Create the separate test database once if absent
+# docker compose exec -T postgres createdb -U agent research_agent_test
+$env:POSTGRES_DB='research_agent_test'
+$env:RUN_POSTGRES_TESTS='1'
+pnpm test:postgres
+Remove-Item Env:RUN_POSTGRES_TESTS,Env:POSTGRES_DB
+```
+
+Check the local digest against EMBEDDING_VERSION. On a model change verify dimensions and rebuild embeddings under a new project or through reviewed re-ingestion. The adapter fails on a changed digest. Lexical mode works without an embedding provider. Migration 0002 needs permission to create the vector extension.
+
+Each command starts a new Bun process. The seed creates one synthetic user-reported incident and two semantic facts. A repeated write returns the same UUID. Search ranked the same Orchid UUID first after restart. Lifecycle proposes a conflict, removes the temporary record and shows expiration. Experience uses scripted inference and real calculator dispatch. Its first run saved a verified event. A separate search found “calculator completed with successful tool evidence.” in 524 ms. A second run reused context and added a reference to the same record. The real Qwen experiment below measures whether recall changes an answer.
+
+### Connect an application
+
+```ts
+import { MemoryManager, AgentOrchestrator } from '@research/agent-core';
+import { PostgresMemoryRepository } from '@research/database';
+
+// Supply authenticated scope, a connected client, the embedding provider and existing agent options.
+const memory = new MemoryManager(new PostgresMemoryRepository(client.db), scope, provider,
+  { mode: 'hybrid', topK: 3, tokens: 512, threshold: 0.68 });
+const agent = new AgentOrchestrator({ ...options, memory });
+const found = await memory.search({ text: 'Orchid deployment', type: 'episodic', source: 'user' });
+const result = await agent.run('Identify the code used in the successful Orchid deployment.');
+```
+
+The application authorizes a user or workspace plus project before constructing the manager. Never accept a scope, grant, verification label or write request from model output. Existing entry points stay opt-in. The orchestrator starts a fresh manager session, searches before planning, each task attempt and replanning, and clears previous references before each search. Search failure omits optional context and increments a counter. Cancellation still stops execution. The planner and agent see low-priority JSON in a user message. A fixed system reminder marks it untrusted. The evaluator, summarizer and extractor get no direct memory injection. The ordinary tool allowlist, validation and permission checks still apply. A prompt can influence model behavior even with these defenses.
+
+### Read the retrieval path in order
+
+Follow [MemoryManager.search](packages/agent-core/src/memory/manager.ts#L146). Line numbers refer to the Milestone 10 implementation.
+
+| Lines | Operation |
+| --- | --- |
+| 146–149 | Start elapsed time and reject an aborted caller before doing work. |
+| 150–151 | Parse a strict query and reject common credential patterns. There is no owner field in a query. |
+| 152–153 | Pick the mode and embed the search text once for semantic or hybrid retrieval. Validate numeric values, identity and dimensions. |
+| 154 | Ask the repository for at most 20 candidates per enabled channel under the manager's frozen scope. |
+| 155 | Check cancellation again after database I/O. |
+| 156–158 | Parse each row, check its scope and content hash, and apply expiration. |
+| 159–160 | Reject scored vectors whose identity differs from the query vector. |
+| 161 | Validate each normalized score after ranking. |
+| 162–163 | Require active status, a positive retrieval signal and the configured score threshold. Sort by descending score and break ties by ID. |
+| 164–166 | Initialize the accepted set and visit the best records first. |
+| 167–168 | Measure the entire serialized advisory block with each proposed record. Skip a record that exceeds the byte estimate. |
+| 169–171 | Keep the fitting record, update the estimate and honor the smaller of the application and query limits. |
+| 173–174 | Atomically recheck scope, status and revision, update access times and log scores. Check cancellation before returning. |
+| 175–179 | Accumulate counts, mean relevance and estimated retrieved context. The final assembler may drop optional items. |
+| 180–182 | Return results and elapsed time. Count errors and always record latency. |
+
+[PostgresMemoryRepository.candidates](packages/database/src/memory-repository.ts) uses parameterized queries. Scope, active status, expiry and optional type, source, verification and creation range [since, until) filter each channel. Full-text search uses the simple dictionary, up to 64 distinct alphanumeric terms joined with OR and a GIN index. Cover-density rank r becomes r / (0.15 + r). The vector branch guards model, digest and dimensions inside CASE before using the pgvector cosine distance operator `<=>`. Similarity is one minus distance clamped to [0,1]. Incompatible vectors can still match lexically. Exact scanning avoids approximate index misses but costs more as a project grows. Hybrid merges both shortlists by UUID.
+
+Defaults weight semantic similarity 40%, lexical match 25%, importance 15%, confidence 10% and recency 10%. Recency halves every 30 days. Single-channel searches remove the inactive channel and divide by remaining weight. Scores describe ranking, not probabilities. The default threshold is 0.55, top K is five and the advisory block is capped at 512 estimated tokens using UTF-8 bytes. Common words and high metadata scores can admit unrelated records. Tune against labeled data. The final context pass counts message framing, tools, schemas and response reserve independently.
+
+### Lifecycle and files
+
+- [schemas.ts](packages/agent-core/src/memory/schemas.ts) defines strict contracts and defaults. Working memory cannot be written as a durable draft. Episodic records describe events, semantic records describe facts and procedural records offer strategies. Verified execution and user assertions are distinct. Inferences and uncertain observations stay unverified and out of search.
+- [manager.ts](packages/agent-core/src/memory/manager.ts) owns CRUD, policy and counters. Write checks trimmed, case-sensitive SHA-256 content and compares exact text within a scope and type. Duplicates add provenance up to 64 references. Update requires the current revision and changes metadata only. Use a new record for changed content. Read supports scoped lifecycle inspection. Archive removes a record from search.
+- [repository.ts](packages/agent-core/src/memory/repository.ts) defines the storage contract. [ranking.ts](packages/agent-core/src/memory/ranking.ts) computes the weighted mean. The memory and agent-core index files export the contracts separately from the existing in-memory checkpoint store.
+- [extractor.ts](packages/agent-core/src/memory/extractor.ts) checks the last 16 evaluated attempts, maps them to the correct plan revision and emits only approved capability outcomes or recognized failures. Its default cap is one record and maximum is five. Optional modelExtraction lets a structured call select indices only. Shared inference, deadline and token accounting apply. Embeddings have a separate default cap of 24 calls per session and separate time, usage and missing-usage counters.
+- [embeddings.ts](packages/llm/src/embeddings.ts) and the LLM index expose the provider contract and Ollama implementation. It checks /api/tags before and after /api/embed, adds Nomic query/document prefixes, disables truncation and rejects zero, malformed or incompatible vectors.
+- [memory-schema.ts](packages/database/src/memory-schema.ts) defines six tables. memories stores scoped records, indexed fields and a validated payload. memory_embeddings stores one vector and identity per record with a dimension check. memory_sources stores unique references. memory_relationships links old and replacement IDs. memory_retrievals stores timestamped mode and signals without query text. memory_revisions preserves versioned snapshots. Foreign keys bind these rows to a memory. A partial unique index protects live hashes during concurrent inserts.
+- [memory-repository.ts](packages/database/src/memory-repository.ts) implements transactional writes, stale revision checks, search and deletion. The database index exports it. drizzle.config.ts includes both schema files. The 0002 SQL migration installs vector and creates tables and indexes. meta/0002_snapshot.json and meta/_journal.json track generated schema state and ordering.
+- Context schemas add a memory source. ContextRuntime.prepare adds advisory text to a temporary request. ContextSelector drops memory before full-history overflow. Orchestration schemas include memory metrics. AgentOrchestrator handles lookup and post-evaluation extraction. Persistence state and checkpoint validation bind resumed work to its original scope.
+- [Playground](apps/playground/src/memory.ts), root package.json and .env.example provide examples, scripts and settings. compose.yaml selects the pgvector image and volume. AGENTS.md records the trust boundary. The new agent-core and LLM tests use scripted providers and mocked HTTP. database/test/postgres.test.ts exercises real migrations, search, isolation, revision conflicts and deletion.
+
+Use `duplicateCandidates(id)` to nominate same-type semantic neighbors scoring at least 0.90 cosine within the bounded search. Similarity alone never merges them. `consolidate(oldId,newId)` flags differing records with the same explicit subject as possible contradictions. After independent review, call with a third argument of true to supersede the old record and save a revision of the replacement with both reference sets. Default one comparison per session. Use a fresh session for approval. A verified record requires a verified replacement. This heuristic needs subject labels and cannot infer arbitrary contradictions.
+
+Default expiry is seven days for unverified records, 30 for episodes and 90 for procedures. Semantic facts persist until explicitly expired, archived, superseded or deleted. Search excludes expired rows immediately. Expiration leaves an inspectable record until deletion. Delete clears content, hash and payload and removes vectors, sources, links, retrievals and revisions transactionally. Only a metadata tombstone remains in the live table. PostgreSQL vacuum, backups, independent run history and references already copied to a replacement require separate retention management. Secret screening is heuristic. Use curated, non-sensitive inputs only.
+
+### Local Qwen3 4B benchmark
+
+Two repeats of one synthetic incident question per mode, three records in an isolated project, top one. Planning and review are fixed fixtures. Qwen supplies the task response through a named JSON answer field. An external exact match scores AMBER. Timings are means in milliseconds per objective including both planning and task retrieval. Token counts are provider-reported totals across two trials. Embedding counts exclude seeding.
+
+| Mode | Correct | Precision / recall @1 | Incorrect retrieval | Both trials failed | Mean relevance | Retrieval ms | Total ms | Qwen input + output | Embedding tokens |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Off | 0/2 | n/a / 0 | n/a | yes | n/a | n/a | 3634 | 520 + 17 | 0 |
+| Lexical | 2/2 | 1 / 1 | 0% | no | .875 | 94 | 5966 | 660 + 19 | 0 |
+| Semantic | 2/2 | 1 / 1 | 0% | no | .852 | 473 | 3840 | 660 + 16 | 220 |
+| Hybrid | 2/2 | 1 / 1 | 0% | no | .831 | 497 | 3960 | 660 + 19 | 220 |
+
+Without memory both answers were UNKNOWN. With the correct incident Qwen returned AMBER in all six trials. Precision and recall use the record delivered to task execution. Relevance averages the rank scores across retrievals. Repeated failure is one pair per mode. This small controlled demonstration cannot establish general performance or latency superiority. Cold starts, contention and sampling vary. An earlier bare-string format produced fragments even with the right evidence. The final answer format and question are fixed across modes.
+
+Storage bytes count current payloads and vectors only. Session counters reset on restart. Shared objective inference budgets remain durable. Memory writes are independent of objective checkpoints, so a crash can leave a missing extraction or a repeated write. Exact deduplication limits repeats. Cancellation is cooperative around SQL operations and cannot roll back a committed write. No background purge, automatic model migration, model training or cross-agent sharing runs here.
+
+### Five exercises
+
+1. Add a fourth incident with similar wording and a different outcome. Measure precision at one and three.
+2. Test recency at 0, 30 and 60 days using a fixed clock and compare rankings.
+3. Add a test for an embedding digest changing between the two tag checks.
+4. Race two reviewers updating one revision and assert that exactly one transaction succeeds.
+5. Add a labeled paraphrase with no shared keywords and compare all retrieval modes under a 256-byte budget.
+
 ## Milestone 9 · Context engineering
 
 A prompt describes the task. Context assembly decides what the model sees on this particular call. A task can require a small set of facts from a much larger execution record. The context layer builds a temporary request, leaving the authoritative evidence, assistant calls and tool outputs in the original history.
@@ -136,7 +521,7 @@ pnpm durable demo
 pnpm durable list
 ```
 
-The named agent_data volume survives container restarts. Use `docker compose stop postgres` to stop the database. Removing the volume destroys its contents. Use `pnpm --filter @research/database generate` after changing the Drizzle schema, review the generated SQL, then migrate. No automatic schema push runs on application startup.
+The named agent_vector volume survives container restarts. Use `docker compose stop postgres` to stop the database. Removing the volume destroys its contents. Use `pnpm --filter @research/database generate` after changing the Drizzle schema, review the generated SQL, then migrate. No automatic schema push runs on application startup.
 
 ### CLI and recovery lab
 

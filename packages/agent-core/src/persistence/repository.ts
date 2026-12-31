@@ -16,7 +16,7 @@ export interface RunRepository {
   claim(id: string, owner: string): Promise<StoredRun>;
   renew(id: string, owner: string): Promise<boolean>;
   save(claim: Claim, data: Snapshot, status: RunStatus, checkpoint: boolean): Promise<void>;
-  release(claim: Claim, status: 'interrupted' | 'recovery_required' | 'cancelled'): Promise<void>;
+  release(claim: Claim, status: 'interrupted' | 'recovery_required' | 'cancelled', cause?:unknown): Promise<void>;
 }
 
 export const leaseMs = 120000;

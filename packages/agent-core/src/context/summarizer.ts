@@ -34,5 +34,5 @@ export class ConversationSummarizer {
 export function summaryItem(summary: ContextSummary): ContextItem {
   return { id: summary.id, source: 'summary', priority: 'high', refs: summary.refs,
     messages: [{ role: 'user', content: JSON.stringify({ untrustedHistoryExcerpts: summary.decisions,
-      failedAttempts: summary.failedAttempts, derived: true }) }] };
+      failedAttempts: summary.failedAttempts, derived: true, trust:'untrusted', refs:summary.refs }) }] };
 }

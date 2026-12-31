@@ -19,7 +19,7 @@ it('feeds one observation back and records latency without leaking model text in
   expect(result.metrics.toolRecords).toEqual([{ tool: 'calculator', success: true, durationMs: expect.any(Number) }]);
   expect(result.metrics.llm.calls).toHaveLength(2);
   expect(requests[0]?.tools.map(t => t.name)).toEqual(['calculator']);
-  expect(requests[1]?.messages.at(-1)).toMatchObject({ id: 'a', name: 'calculator', content: '{"success":true,"output":{"result":200}}' });
+  expect(requests[1]?.messages.at(-1)).toMatchObject({ id: 'a', name: 'calculator', content: '{"success":true,"output":{"result":200},"trust":"untrusted","source":"calculator"}' });
   expect(JSON.stringify(events)).not.toContain('assistant text');
   expect(events.map(e => e.type)).toContain('tool.completed');
 });

@@ -9,6 +9,10 @@
     "start": "node dist/server.js"
   },
   "dependencies": {
-    "fastify": "^5.6.0"
+    "@research/database": "workspace:*",
+    "@research/reliability": "workspace:*",
+    "fastify": "^5.6.0",
+    "@research/queue": "workspace:*",
+    "zod": "^4.1.0"
   }
 }

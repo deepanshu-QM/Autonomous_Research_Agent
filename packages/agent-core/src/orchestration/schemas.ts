@@ -48,8 +48,10 @@ export const ObjectiveRunSchema = z.strictObject({
 const usage = z.object({ inputTokens: count, outputTokens: count, totalTokens: count });
 export const ObjectiveResultSchema = ObjectiveRunSchema.extend({
   status: z.enum(['completed', 'partial', 'failed', 'cancelled']),
+  degraded: z.array(z.string()).optional(),
   terminationReason: z.string(), answer: z.string(),
   metrics: z.object({
+    memory: z.record(z.string(),duration).optional(),
     context: z.array(ContextMetricsSchema).optional(),
     terminationReason: z.string(), planningMs: duration, executionMs: duration, evaluationMs: duration, totalDurationMs: duration,
     planningCalls: count, retries: count, replans: count, taskSuccesses: count, taskFailures: count,

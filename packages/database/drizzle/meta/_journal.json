@@ -15,6 +15,41 @@
       "when": 1798630470741,
       "tag": "0001_yellow_captain_marvel",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798653698988,
+      "tag": "0002_bizarre_komodo",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1798654991026,
+      "tag": "0003_gorgeous_tenebrous",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1798711019769,
+      "tag": "0004_dry_moonstone",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1798711495326,
+      "tag": "0005_audit_permissions",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798712679198,
+      "tag": "0006_lyrical_earthquake",
+      "breakpoints": true
     }
   ]
 }

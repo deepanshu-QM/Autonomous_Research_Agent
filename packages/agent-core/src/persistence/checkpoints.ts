@@ -1,3 +1,5 @@
+import {guardInput,securityBinding,currentSecurity,hasSecret} from '@research/security';
+import { detached } from '@research/reliability';
 import { z } from 'zod';
 import { OrchestratorConfigSchema } from '../orchestration/schemas.ts';
 import type { ObjectiveResult, OrchestratorConfig } from '../orchestration/types.ts';
@@ -8,20 +10,26 @@ export const stable = (value: unknown): string => JSON.stringify(value, (_, item
   item && typeof item === 'object' && !Array.isArray(item)
     ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item);
 
-export class CheckpointManager {
-  constructor(readonly repository: RunRepository) {}
-
-  async create(objective: string, config: Partial<OrchestratorConfig> = {}) {
+export async function initialSnapshot(objective: string, config: Partial<OrchestratorConfig> = {}) {
+    await guardInput(objective);
     const limits = OrchestratorConfigSchema.parse(config);
-    const id = crypto.randomUUID();
-    await this.repository.create(Snapshot.parse({
-      format: 1, limits, deadline: Date.now() + limits.maxDurationMs,
+    const id = currentSecurity()?.context.runId ?? crypto.randomUUID();
+    return Snapshot.parse({
+      securityBinding:securityBinding(), format: 1, limits, deadline: Date.now() + limits.maxDurationMs,
       run: { id, objective: z.string().trim().min(1).max(8000).parse(objective), attempts: [], revisions: [], events: [] },
       attempts: [], messages: [], calls: [], tools: [], pendingInference: false,
       stats: { planningMs: 0, executionMs: 0, evaluationMs: 0, planningCalls: 0, retries: 0,
         replans: 0, taskSuccesses: 0, taskFailures: 0 },
-    }));
-    return id;
+    });
+  }
+
+export class CheckpointManager {
+  constructor(readonly repository: RunRepository) {}
+
+  async create(objective:string,config:Partial<OrchestratorConfig>={}){
+    const data=await initialSnapshot(objective,config);
+    await this.repository.create(data);
+    return data.run.id;
   }
 
   async latest(id: string) {
@@ -33,6 +41,9 @@ export class CheckpointManager {
   }
 
   async cancel(id: string) {
+    const rowBefore=Snapshot.safeParse((await this.repository.read(id)).head);
+    if(rowBefore.success&&(rowBefore.data.securityBinding!==securityBinding()||
+      (currentSecurity()&&currentSecurity()?.context.runId!==id)))throw Error('Security binding mismatch');
     const owner = crypto.randomUUID();
     const row = await this.repository.claim(id, owner);
     const claim = { id, version: row.version, owner };
@@ -42,6 +53,8 @@ export class CheckpointManager {
       await this.repository.release(claim, 'recovery_required');
       throw new Error('Reconciliation required before cancellation');
     }
+    try{await currentSecurity()?.approvals?.cancelRun(id)}
+    catch(error){await this.repository.release(claim,'interrupted');throw error}
     const data = parsed.data;
     for (const entry of data.attempts) if (entry.status === 'running') entry.status = 'interrupted';
     for (const state of data.run.execution?.states ?? []) {
@@ -53,6 +66,8 @@ export class CheckpointManager {
   }
 
   async resume(id: string, allowed: Set<string>, execute: (session: Session) => Promise<ObjectiveResult>) {
+    const snapshot=Snapshot.safeParse((await this.repository.read(id)).head);
+    if(snapshot.success&&(snapshot.data.securityBinding!==securityBinding()||(currentSecurity()&&currentSecurity()?.context.runId!==id)))throw Error('Security binding mismatch');
     const owner = crypto.randomUUID();
     const row = await this.repository.claim(id, owner);
     const claim = { id, owner, version: row.version };
@@ -62,7 +77,11 @@ export class CheckpointManager {
       // The head is a full transactional projection including writes after the last checkpoint.
       const data = Snapshot.parse(row.head);
       const base = checkpoint.data;
+      if(data.securityBinding!==base.securityBinding||data.securityBinding!==securityBinding()||
+          (currentSecurity()&&currentSecurity()?.context.runId!==id)||hasSecret(data))throw Error('Security binding mismatch');
+      await guardInput(data.run.objective);
       if (data.run.id !== id || data.run.objective !== row.objective || checkpoint.version > row.version ||
+          (base.memoryBinding !== undefined && base.memoryBinding !== data.memoryBinding) ||
           stable(data.limits) !== stable(base.limits) || data.deadline !== base.deadline ||
           stable(data.summaries.slice(0, base.summaries.length)) !== stable(base.summaries) ||
           data.calls.length < base.calls.length || data.tools.length < base.tools.length ||
@@ -106,7 +125,7 @@ export class CheckpointManager {
       return result;
     } catch (error) {
       const status = !session || session.manual ? 'recovery_required' : 'interrupted';
-      await this.repository.release(claim, status).catch(() => {}); // A superseded owner cannot release a new lease.
+      await detached(()=>this.repository.release(claim, status,error)).catch(() => {}); // A superseded owner cannot release a new lease.
       throw error;
     } finally {
       session?.close();
@@ -135,6 +154,7 @@ export class Session {
   async save(checkpoint = false, status: RunStatus = 'running') {
     this.assertOwned();
     try {
+      if(hasSecret(this.data))throw Error('Sensitive checkpoint rejected');
       await this.repo.save(this.claim, Snapshot.parse(this.data), status, checkpoint);
       this.claim.version++;
     } catch (error) {

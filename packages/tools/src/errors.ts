@@ -1,4 +1,6 @@
 const messages = {
+  BACKPRESSURE:'Tool capacity exhausted',
+  RATE_LIMIT:'Tool rate limit exceeded',
   UNKNOWN_TOOL: 'Tool is not registered',
   INVALID_ARGUMENTS: 'Invalid tool arguments',
   PERMISSION_DENIED: 'Tool permission denied',

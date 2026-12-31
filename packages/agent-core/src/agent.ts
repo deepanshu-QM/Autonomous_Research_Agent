@@ -1,3 +1,4 @@
+import {ApprovalPending,guardInput,hasSecret} from '@research/security';
 import { MetricsCollector } from '@research/metrics';
 import { LLMError } from '@research/llm';
 import type { ToolCall } from '@research/tools';
@@ -35,6 +36,7 @@ export class Agent {
   }
 
   async run(objective: string, caller?: AbortSignal): Promise<AgentResult> {
+    if (!this.config.contextManaged) await guardInput(objective);
     if (!objective.trim()) throw new TypeError('An objective is required');
     const { gateway, dispatcher, permissions, onEvent } = this.config;
     const runtime = new ContextRuntime(this.config.context);
@@ -112,6 +114,7 @@ export class Agent {
           step.inferenceDurationMs = performance.now() - began;
           step.durationMs = step.inferenceDurationMs;
         });
+        if(hasSecret(response))throw Error('Sensitive agent response');
         step.toolCalls = response.toolCalls;
         if (response.usage) {
           step.usage = response.usage;
@@ -151,9 +154,10 @@ export class Agent {
           else emit({ type: 'tool.failed', result });
           const afterTool = interrupted();
           if (afterTool) return finish(afterTool);
+          if(!result.success&&result.error.code==='PERMISSION_DENIED'&&this.config.contextManaged)return finish('unrecoverable_error');
 
           const observation = result.success
-            ? { success: true, output: result.output }
+            ? { success: true, output: result.output, trust:'untrusted', source:call.name }
             : { success: false, error: result.error };
           state.messages.push({ role: 'tool', name: call.name, ...(call.id && { id: call.id }),
             content: JSON.stringify(observation) });
@@ -171,6 +175,7 @@ export class Agent {
       }
       return finish(interrupted() ?? 'max_iterations');
     } catch (error) {
+      if(error instanceof ApprovalPending)throw error;
       const result = finish(interrupted() ?? 'unrecoverable_error');
       if (error instanceof LLMError && result.terminationReason === 'unrecoverable_error') {
         result.inferenceError = error.code;
